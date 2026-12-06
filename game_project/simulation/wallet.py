@@ -157,4 +157,4 @@ class WorkerCatWallet:
         return self.max_money
 
     def get_status(self) -> Tuple[int, int, int, int]:
-        return (self.level, self.money, self.max_money, self.upgrade_cost or 0)
+        return (self.money, self.max_money, self.level, self.upgrade_cost or 0)

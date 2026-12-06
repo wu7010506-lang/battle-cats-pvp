@@ -740,7 +740,8 @@ class BattleRenderer(BaseRenderer):
                         self.particles.append(ParticleFX(x, GROUND_Y - 20, vx, vy, (255, 255, 200), 5, 25))
                 self.sound_mgr.play_sfx("death")
             elif etype == "spawn":
-                self.sound_mgr.play_sfx("deploy")
+                if ev.get("team") == TEAM_CAT:
+                    self.sound_mgr.play_sfx("deploy")
             elif etype == "cannon_beam":
                 s_x = ev.get("start_x", 0)
                 e_x = ev.get("end_x", 0)
