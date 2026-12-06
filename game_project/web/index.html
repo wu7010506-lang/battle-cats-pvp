@@ -409,13 +409,41 @@
       font-weight: 900;
     }
 
-    /* Formation & Character Tuning Workspace */
+    /* Formation & Character Tuning Workspace (Authentic Battle Cats Gold/Amber Style) */
     .formation-tray-wrap {
-      background: var(--bg-input);
-      border: 1px solid var(--border-soft);
+      background: linear-gradient(180deg, #332210 0%, #1c130a 100%);
+      border: 2px solid #d99b26;
+      box-shadow: inset 0 1px 0 rgba(255, 224, 102, 0.25), 0 6px 18px rgba(0, 0, 0, 0.4);
       border-radius: 12px;
       padding: 12px 14px;
       margin-bottom: 14px;
+    }
+
+    .deck-slot-tabs {
+      display: flex;
+      gap: 6px;
+      align-items: center;
+      flex-wrap: wrap;
+      margin-bottom: 6px;
+    }
+
+    .deck-preset-tab {
+      background: #2b1d0e;
+      color: #f3d28f;
+      border: 2px solid #6b491c;
+      padding: 4px 12px;
+      border-radius: 7px;
+      font-size: 12px;
+      font-weight: 900;
+      cursor: pointer;
+      font-family: inherit;
+    }
+
+    .deck-preset-tab.active {
+      background: linear-gradient(180deg, #ffe066 0%, #f59e0b 100%);
+      color: #211404;
+      border-color: #fef08a;
+      box-shadow: 0 2px 8px rgba(245, 158, 11, 0.4);
     }
 
     .formation-grid-10 {
@@ -516,6 +544,37 @@
     }
 
     .preset-btn:hover { border-color: var(--gold); color: var(--gold-bright); }
+
+    .trait-ability-bar {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+      align-items: center;
+      background: #140f08;
+      border: 1px solid #6b491c;
+      border-radius: 10px;
+      padding: 7px 10px;
+      margin-bottom: 12px;
+    }
+    .ta-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      background: #1f170c;
+      border: 1px solid #4d3514;
+      color: #e9cfa1;
+      padding: 3px 8px;
+      border-radius: 7px;
+      font-size: 11px;
+      font-weight: 800;
+      cursor: pointer;
+      font-family: inherit;
+    }
+    .ta-chip.active {
+      background: linear-gradient(180deg, #facc15 0%, #d97706 100%);
+      color: #1f1303;
+      border-color: #fef08a;
+    }
 
     .filter-toolbar {
       display: flex;
@@ -620,10 +679,11 @@
     .rarity-custom { background: #f472b6; }
     .rarity-builtin { background: var(--gold-bright); }
 
-    /* Right Inspector & Character Talent Tuning Menu */
+    /* Right Inspector & Character Upgrade Menu (Battle Cats Warm Amber Style) */
     .inspector-box {
-      background: #0f1624;
-      border: 1px solid var(--border);
+      background: linear-gradient(180deg, #291c0e 0%, #161009 100%);
+      border: 2px solid #d99b26;
+      box-shadow: inset 0 1px 0 rgba(255, 224, 102, 0.2), 0 8px 20px rgba(0, 0, 0, 0.45);
       border-radius: 12px;
       padding: 14px;
       position: sticky;
@@ -632,22 +692,61 @@
 
     #formationPreviewCanvas, #previewCanvas {
       width: 100%;
-      background: linear-gradient(180deg, #6cb8f0 0%, #8cd0ff 72%, #7ec850 72%, #7ec850 100%);
+      background: linear-gradient(180deg, #6cb8f0 0%, #8cd0ff 72%, #7ec850 72%, #87623b 86%);
       border-radius: 9px;
-      border: 1px solid #283a59;
+      border: 2px solid #b47c18;
       margin-bottom: 8px;
       display: block;
     }
 
-    .ability-tag {
-      display: inline-block;
-      background: #17243b;
-      border: 1px solid #2c436b;
-      color: #93c5fd;
-      font-size: 11px;
-      padding: 2px 7px;
+    .level-tuner-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      flex-wrap: wrap;
+      background: rgba(15, 10, 5, 0.65);
+      border: 1px solid #78531b;
+      border-radius: 8px;
+      padding: 6px 8px;
+      margin-bottom: 8px;
+    }
+
+    .lv-btn {
+      background: linear-gradient(180deg, #facc15 0%, #d97706 100%);
+      color: #1f1303;
+      border: 1px solid #fef08a;
       border-radius: 5px;
-      margin: 2px 3px 2px 0;
+      padding: 2px 7px;
+      font-size: 11px;
+      font-weight: 900;
+      cursor: pointer;
+      font-family: inherit;
+    }
+
+    .lv-btn:hover { filter: brightness(1.1); }
+    .lv-btn.muted { background: #2c2012; color: #f6d899; border-color: #6b491c; }
+
+    .bc-icon {
+      display: inline-block;
+      background-image: url('/assets/img015.png');
+      background-repeat: no-repeat;
+      vertical-align: middle;
+      flex-shrink: 0;
+    }
+
+    .ability-tag {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      background: #23180d;
+      border: 1px solid #8a5e1e;
+      color: #fde68a;
+      font-size: 11px;
+      font-weight: 700;
+      padding: 2px 7px;
+      border-radius: 6px;
+      margin: 2px 4px 2px 0;
     }
 
     .talents-panel {
@@ -809,6 +908,29 @@
             <label>自訂 4 位數房號（留空自動產生）</label>
             <input type="text" id="customRoomCodeInput" maxlength="8" placeholder="例如 1234，或留空" />
           </div>
+          <div class="grid-2" style="gap:10px;margin-bottom:0;">
+            <div class="form-row">
+              <label for="stageBgSelect">戰場背景（官方關卡）</label>
+              <select id="stageBgSelect" onchange="onStageSettingChange()"></select>
+            </div>
+            <div class="form-row">
+              <label for="stageLengthSelect">主堡距離（戰場寬度）</label>
+              <select id="stageLengthSelect" onchange="onStageSettingChange()">
+                <option value="3200">3200 DU（近距快攻）</option>
+                <option value="4200">4200 DU（中短距離）</option>
+                <option value="5200" selected>5200 DU（標準 PvP・推薦）</option>
+                <option value="6400">6400 DU（長距拉鋸戰）</option>
+              </select>
+            </div>
+          </div>
+          <div class="form-row">
+            <label for="hostCannonSelect">我方貓咪砲種類 (Ototo Cannon)</label>
+            <select id="hostCannonSelect" onchange="setSelectedCannon(this.value)"></select>
+          </div>
+          <label style="display:flex;align-items:center;gap:8px;font-size:12px;font-weight:800;color:#fde68a;background:#101726;border:1px solid #354768;padding:7px 11px;border-radius:9px;cursor:pointer;margin-bottom:12px;">
+            <input type="checkbox" id="richCatCheckbox" style="accent-color:#f59e0b;width:16px;height:16px;" />
+            土豪貓模式（雙方開局工作狂貓 Lv.8・立即快節奏決戰）
+          </label>
           <div class="btn-row">
             <button class="btn btn-ai" onclick="createRoom(true)">單人 vs AI 立即開戰</button>
             <button class="btn btn-host" onclick="createRoom(false)">建立房號等待朋友</button>
@@ -833,6 +955,10 @@
           <div class="form-row">
             <label>4 位數房號 (Room Code)</label>
             <input type="text" id="joinRoomCodeInput" class="room-code-input" maxlength="8" placeholder="8888" />
+          </div>
+          <div class="form-row">
+            <label for="joinCannonSelect">我方貓咪砲種類 (Ototo Cannon)</label>
+            <select id="joinCannonSelect" onchange="setSelectedCannon(this.value)"></select>
           </div>
           <div class="btn-row" style="margin-bottom:14px;">
             <button class="btn btn-join" onclick="joinRoomByCode()">加入房間開始對戰</button>
@@ -875,14 +1001,26 @@
             <button type="button" class="preset-btn" onclick="applyDeckPreset('uber_legend')">超激＆傳說大軍</button>
             <button type="button" class="preset-btn" onclick="sortDeckByCost()">依費用排序</button>
             <button type="button" class="preset-btn" onclick="clearDeckSelection()" style="border-color:#c0392b;color:#ff8a80;">清空重選</button>
+            <button type="button" class="preset-btn" style="border-color:#38bdf8;color:#7dd3fc;" onclick="exportProfileJson()">匯出設定</button>
+            <button type="button" class="preset-btn" style="border-color:#a855f7;color:#e9d5ff;" onclick="document.getElementById('profileImportInput').click()">匯入設定</button>
+            <input type="file" id="profileImportInput" accept=".json" style="display:none;" onchange="importProfileJson(this)" />
           </div>
         </div>
 
         <div class="formation-tray-wrap">
-          <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;color:var(--text-sub);">
-            <span><strong>出陣編隊（點擊上方卡槽移除／點擊下方角色加入或右側調整本能）：</strong></span>
-            <span id="syncRoomDeckStatus" style="color:#86efac;font-weight:700;">開戰時自動套用編隊與本能開關</span>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
+            <div class="deck-slot-tabs" id="deckPresetTabs">
+              <button type="button" class="deck-preset-tab active" onclick="switchDeckPresetSlot(0)">編隊 1</button>
+              <button type="button" class="deck-preset-tab" onclick="switchDeckPresetSlot(1)">編隊 2</button>
+              <button type="button" class="deck-preset-tab" onclick="switchDeckPresetSlot(2)">編隊 3</button>
+            </div>
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+              <label for="formationCannonSelect" style="font-size:12px;font-weight:800;color:#fde68a;white-space:nowrap;">貓咪砲：</label>
+              <select id="formationCannonSelect" onchange="setSelectedCannon(this.value)" style="width:auto;padding:4px 9px;font-size:12px;"></select>
+              <span id="syncRoomDeckStatus" style="color:#86efac;font-size:12px;font-weight:700;">開戰自動套用</span>
+            </div>
           </div>
+          <div style="font-size:11px;color:#e9cfa1;">點擊上方卡槽移除／點擊下方角色加入或右側調整等級、本能與查看圖鑑圖示</div>
           <div class="formation-grid-10" id="formationTray10"></div>
           <div id="activeCombosBar" style="margin-top:8px;text-align:center;"></div>
         </div>
@@ -895,6 +1033,8 @@
           </label>
           <input type="text" id="rosterSearchInput" placeholder="搜尋名稱 / 編號 / 本能 / 能力..." oninput="onRosterSearchChange(this.value)" style="width:240px;padding:7px 11px;font-size:13px;" />
         </div>
+
+        <div id="traitAbilityFilterBar" class="trait-ability-bar"></div>
 
         <div class="formation-selector-layout">
           <div class="roster-cards-grid" id="deckChipsContainer"></div>
@@ -911,6 +1051,7 @@
               <button type="button" id="animBtnIdle" class="preset-btn" style="flex:1;padding:4px 0;" onclick="setFormationPreviewAnim('idle')">待機</button>
               <button type="button" id="animBtnKb" class="preset-btn" style="flex:1;padding:4px 0;" onclick="setFormationPreviewAnim('kb')">擊退</button>
             </div>
+            <div id="inspLevelTuner" class="level-tuner-bar"></div>
             <div id="inspStats" style="font-size:12px;color:#d6e4ff;line-height:1.65;margin-bottom:6px;"></div>
             <div id="inspAbilities" style="font-size:12px;margin-bottom:6px;"></div>
             <div class="talents-panel" id="inspTalentsBox"></div>
@@ -930,6 +1071,8 @@
           <span id="battleStatusText" style="font-size:13px;color:#86efac;">尚未進入房間</span>
         </div>
         <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+          <button type="button" id="cpuAutoBattleBtn" class="preset-btn" onclick="toggleCpuAutoBattle()" title="開啟後自動升級工作狂貓、出兵與發射貓咪砲">貓咪電腦：關</button>
+          <select id="battleBgSelect" onchange="changeBattleBackground(this.value)" title="即時切換對戰背景" style="width:auto;padding:6px 10px;font-size:12px;font-weight:800;"></select>
           <select id="battleSpeedSelect" onchange="changeBattleSpeed(this.value)" style="width:auto;padding:6px 10px;font-size:12px;font-weight:800;">
             <option value="0.5">0.5x 慢動作</option>
             <option value="0.75">0.75x 稍慢</option>
@@ -1048,6 +1191,6 @@
 
   <div class="toast" id="toastBox"></div>
 
-  <script src="/web/app.js?v=22"></script>
+  <script src="/web/app.js?v=27"></script>
 </body>
 </html>

@@ -713,7 +713,7 @@ class BattleSimulation:
             u.hp -= dmg
             if not u.abilities.get("freeze_immune", False):
                 u.freeze_timer = 75
-            self._emit_event({"type": "damage", "x": u.pos_x, "radius": u.radius, "damage": dmg, "team": opp_team, "target_id": f"{opp_team}_{u.slot}"})
+            self._emit_event({"type": "damage", "x": u.pos_x, "radius": u.radius, "damage": dmg, "team": opp_team, "target_id": f"{opp_team}_{u.slot}", "attacker_team": 1 - opp_team, "attacker_key": "__cannon__"})
 
         elif ctype == "waterblast":
             # Native 0x4c6340 (type 4): integer permille of max_hp (30% vs Metal, 5% vs Non-Metal), no KB
@@ -722,7 +722,7 @@ class BattleSimulation:
             else:
                 dmg = max(1, (u.max_hp * 50) // 1000)
             u.hp -= dmg
-            self._emit_event({"type": "damage", "x": u.pos_x, "radius": u.radius, "damage": dmg, "team": opp_team, "target_id": f"{opp_team}_{u.slot}"})
+            self._emit_event({"type": "damage", "x": u.pos_x, "radius": u.radius, "damage": dmg, "team": opp_team, "target_id": f"{opp_team}_{u.slot}", "attacker_team": 1 - opp_team, "attacker_key": "__cannon__"})
 
         elif ctype == "breakerblast":
             c_pwr = self.cannon_powers.get(1 - opp_team, self.cannon_power)
@@ -737,7 +737,7 @@ class BattleSimulation:
             if not u.abilities.get("kb_immune", False):
                 self._knockback(u, "cannon")
                 self._emit_event({"type": "knockback", "x": u.pos_x, "radius": u.radius, "team": opp_team, "kind": "cannon"})
-            self._emit_event({"type": "damage", "x": u.pos_x, "radius": u.radius, "damage": dmg, "team": opp_team, "target_id": f"{opp_team}_{u.slot}"})
+            self._emit_event({"type": "damage", "x": u.pos_x, "radius": u.radius, "damage": dmg, "team": opp_team, "target_id": f"{opp_team}_{u.slot}", "attacker_team": 1 - opp_team, "attacker_key": "__cannon__"})
 
         else: # "normal"
             # Authentic PONOS Default Cat Cannon: wave blast knocks back even normally immune enemies,
@@ -749,7 +749,7 @@ class BattleSimulation:
             u.hp -= dmg
             self._knockback(u, "cannon")
             self._emit_event({"type": "knockback", "x": u.pos_x, "radius": u.radius, "team": opp_team, "kind": "cannon"})
-            self._emit_event({"type": "damage", "x": u.pos_x, "radius": u.radius, "damage": dmg, "team": opp_team, "target_id": f"{opp_team}_{u.slot}"})
+            self._emit_event({"type": "damage", "x": u.pos_x, "radius": u.radius, "damage": dmg, "team": opp_team, "target_id": f"{opp_team}_{u.slot}", "attacker_team": 1 - opp_team, "attacker_key": "__cannon__"})
 
         if u.hp <= 0 and u.slot != SLOT_CASTLE and not getattr(u, "is_dying", False):
             u.hp = 0
@@ -830,7 +830,7 @@ class BattleSimulation:
                 new_unit.speed = max(1, int(new_unit.speed * combo_eff["spd_mult"]))
         self.units[team][slot] = new_unit
 
-        self._emit_event({"type": "spawn", "x": spawn_x, "team": team, "name": spec["name"]})
+        self._emit_event({"type": "spawn", "x": spawn_x, "team": team, "name": spec["name"], "key": new_unit.key})
         return True
 
     def spawn_cat(self, deck_idx: int) -> bool:
@@ -881,7 +881,7 @@ class BattleSimulation:
         spawn_x = (castle_x - 30) if actual_team == TEAM_CAT else (castle_x + 30)
         new_unit = SimUnit(team=actual_team, slot=slot, unit_key=unit_key, spec=actual_spec, pos_x=spawn_x, magnification=magnification)
         self.units[actual_team][slot] = new_unit
-        self._emit_event({"type": "spawn", "x": spawn_x, "team": actual_team, "name": new_unit.name})
+        self._emit_event({"type": "spawn", "x": spawn_x, "team": actual_team, "name": new_unit.name, "key": new_unit.key})
         return new_unit
 
     def spawn_enemy(self, enemy_info: Union[str, int, Dict[str, Any]], magnification: int = 100) -> bool:
@@ -1934,6 +1934,8 @@ class BattleSimulation:
                 target.killed_with_extra_money = True
             if attacker.abilities.get("zombie_killer", False):
                 target.killed_by_zombie_killer = True
+                if target.slot != SLOT_CASTLE and (getattr(target, "revive_left", 0) > 0 or "zombie" in getattr(target, "traits", ())):
+                    self._emit_event({"type": "zombie_kill", "x": target.pos_x, "team": target.team})
 
         self._emit_event({
             "type": "damage",
@@ -1941,10 +1943,14 @@ class BattleSimulation:
             "radius": target.radius,
             "damage": damage,
             "is_crit": is_crit,
+            "is_savage": bool(is_savage),
             "team": target.team,
             "target_is_castle": (target.slot == SLOT_CASTLE),
             "target_id": f"{target.team}_{target.slot}",
             "attacker_id": f"{attacker.team}_{attacker.slot}",
+            "attacker_team": int(attacker.team),
+            "attacker_key": str(attacker.key),
+            "attacker_name": str(attacker.name),
         })
 
         if target.slot == SLOT_CASTLE:
@@ -2008,6 +2014,7 @@ class BattleSimulation:
                 target.revive_left = 0
                 target.killed_by_zombie_killer = True
                 self.units[target.team][target.slot] = None
+                self._emit_event({"type": "zombie_kill", "x": target.pos_x, "team": target.team})
                 self._emit_event({"type": "death", "x": target.pos_x, "team": target.team, "name": target.name})
                 return
             ds_prob = int(target.abilities.get("death_surge_prob", 0))

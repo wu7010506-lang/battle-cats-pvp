@@ -72,6 +72,33 @@ BUILTIN_UNIT = {
     "fixed_stats": True,
     "max_level": 1,
 }
+STAGE_BG_CATALOG = [
+    {"id": "bg000", "name": "經典草原 (世界篇)", "sky_hex": "#8bdbfe"},
+    {"id": "bg001", "name": "黃金夕陽 (黃昏曠野)", "sky_hex": "#fe945c"},
+    {"id": "bg002", "name": "深藍夜空 (夜晚草原)", "sky_hex": "#1f2999"},
+    {"id": "bg003", "name": "極地雪原", "sky_hex": "#64d0ff"},
+    {"id": "bg004", "name": "撒哈拉沙漠", "sky_hex": "#4795df"},
+    {"id": "bg005", "name": "蔚藍海灘", "sky_hex": "#8bdbfe"},
+    {"id": "bg006", "name": "深幽洞窟", "sky_hex": "#000002"},
+    {"id": "bg007", "name": "茂密森林", "sky_hex": "#365e37"},
+    {"id": "bg009", "name": "黃金宮殿", "sky_hex": "#050303"},
+    {"id": "bg011", "name": "灼熱火山斷崖", "sky_hex": "#100477"},
+    {"id": "bg012", "name": "天界雲海", "sky_hex": "#0a62df"},
+    {"id": "bg014", "name": "星夜高架都市", "sky_hex": "#081a26"},
+]
+VALID_BG_IDS = {b["id"] for b in STAGE_BG_CATALOG}
+CANNON_TYPE_CATALOG = [
+    {"id": "normal", "name": "普通貓咪砲 (擊退＋全體波動)", "short": "普通砲"},
+    {"id": "slow", "name": "緩速砲 (大範圍緩速 4 秒)", "short": "緩速砲"},
+    {"id": "iron_wall", "name": "鐵壁砲 (召喚鋼鐵盾護陣)", "short": "鐵壁砲"},
+    {"id": "thunderbolt", "name": "雷射砲 (落雷暫停 2.5 秒)", "short": "雷射砲"},
+    {"id": "waterblast", "name": "水砲 (對鋼鐵敵 30% 最大HP)", "short": "水砲"},
+    {"id": "breakerblast", "name": "破盾砲 (破宇宙盾／惡魔盾＋強擊退)", "short": "破盾砲"},
+    {"id": "curseblast", "name": "詛咒砲 (大範圍詛咒封印特性)", "short": "詛咒砲"},
+]
+VALID_CANNON_TYPES = {c["id"] for c in CANNON_TYPE_CATALOG}
+STAGE_LENGTH_PRESETS = (3200, 4200, 5200, 6400)
+
 DEFAULT_PVP_DECK = (
     "cat_000_s", "cat_001_s", "cat_018_s", "cat_037_s", "cat_041_s",
     "cat_032_s", "cat_031_s", "cat_024_s", "cat_025_s", "cat_455_s",
@@ -226,7 +253,7 @@ def serialize_skill_rig_to_dict(
 class BattleRoom:
     """Represents an active Room identified by a Room Code (`房號`, e.g. '8492')."""
 
-    def __init__(self, room_code: str, host_name: str = "P1 房主", vs_ai: bool = False, host_deck: Optional[List[str]] = None, cat_level: int = 30, host_talent_overrides: Optional[Dict[str, List[int]]] = None):
+    def __init__(self, room_code: str, host_name: str = "P1 房主", vs_ai: bool = False, host_deck: Optional[List[str]] = None, cat_level: int = 30, host_talent_overrides: Optional[Dict[str, List[int]]] = None, stage_bg: str = "bg000", stage_length: int = 5200, host_cannon_type: str = "normal", host_cat_levels: Optional[Dict[str, int]] = None, rich_cat: bool = False):
         self.room_code = room_code
         self.host_name = host_name
         self.guest_name = "AI 電腦對手" if vs_ai else ""
@@ -243,12 +270,20 @@ class BattleRoom:
         self.p2_deck = self._build_diverse_ai_deck() if vs_ai else list(DEFAULT_PVP_DECK)
         self.p1_talent_overrides: Dict[str, List[int]] = dict(host_talent_overrides or {})
         self.p2_talent_overrides: Dict[str, List[int]] = {}
+        self.stage_bg: str = stage_bg if stage_bg in VALID_BG_IDS else "bg000"
+        self.stage_length: int = max(3000, min(7000, int(stage_length or 5200)))
+        self.p1_cannon_type: str = host_cannon_type if host_cannon_type in VALID_CANNON_TYPES else "normal"
+        self.p2_cannon_type: str = "normal"
+        self.p1_cat_levels: Dict[str, int] = {str(k): max(1, int(v)) for k, v in (host_cat_levels or {}).items() if isinstance(v, (int, float))}
+        self.p2_cat_levels: Dict[str, int] = {}
+        self.rich_cat: bool = bool(rich_cat)
         self.status = "PLAYING" if vs_ai else "WAITING"  # WAITING -> PLAYING -> FINISHED
         self.speed_mult: float = 1.0  # 1.0 = authentic 30 FPS speed (supports 0.5, 0.75, 1.0, 1.5, 2.0)
         self._frame_accum: float = 0.0
         self.sim: Optional[BattleSimulation] = None
         self.event_log_id = 0
         self.recent_events: List[Dict[str, Any]] = []  # each item: {"id": int, "frame": int, "ev": dict}
+        self._reset_match_stats()
 
         if vs_ai:
             self._init_simulation()
@@ -270,7 +305,7 @@ class BattleRoom:
     def _init_simulation(self):
         stg = {
             "name": f"房號 {self.room_code} 聯機對戰",
-            "length": 5200,
+            "length": self.stage_length,
             "waves": [],
         }
         max_base_levels = {
@@ -297,26 +332,83 @@ class BattleRoom:
             p2_treasures=treasures_cfg,
             base_levels=max_base_levels,
             p2_base_levels=dict(max_base_levels),
+            cannon_types={TEAM_CAT: self.p1_cannon_type, TEAM_ENEMY: self.p2_cannon_type},
             rng_seed=int(time.time() * 1000) & 0x7FFFFFFF,
         )
-        # Fixed authentic per-unit MAX level from unitbuy.csv (base_max + plus_max) + official Talents
+        # Fixed authentic per-unit MAX level from unitbuy.csv (base_max + plus_max) + per-unit overrides + official Talents
         self.sim.deployer.cat_levels["__max__"] = True
         self.sim.p2_deployer.cat_levels["__max__"] = True
+        self.sim.deployer.cat_levels.update(self.p1_cat_levels)
+        self.sim.p2_deployer.cat_levels.update(self.p2_cat_levels)
         self.sim.deployer.talent_overrides = dict(self.p1_talent_overrides)
         self.sim.p2_deployer.talent_overrides = dict(self.p2_talent_overrides)
-        # Standard authentic starting wallet (100 money)
-        self.sim.wallet.money = 100
-        self.sim.p2_wallet.money = 100
+        if self.rich_cat:
+            # Rich Cat (土豪貓): start both sides at Worker Cat Lv.8
+            for w in (self.sim.wallet, self.sim.p2_wallet):
+                w.level = 8
+                w._update_level_stats()
+                w.money = 500
+        else:
+            # Standard authentic starting wallet (100 money)
+            self.sim.wallet.money = 100
+            self.sim.p2_wallet.money = 100
+        self._reset_match_stats()
         self._frame_accum = 0.0
         self.status = "PLAYING"
 
-    def join_guest(self, guest_name: str = "P2 挑戰者", guest_deck: Optional[List[str]] = None, guest_talent_overrides: Optional[Dict[str, List[int]]] = None) -> str:
+    def _reset_match_stats(self):
+        self.match_stats: Dict[int, Dict[str, Any]] = {
+            TEAM_CAT: {"spawns": 0, "damage": 0, "kills": 0, "unit_stats": {}},
+            TEAM_ENEMY: {"spawns": 0, "damage": 0, "kills": 0, "unit_stats": {}},
+        }
+
+    def _record_match_event(self, ev: Dict[str, Any]):
+        etype = ev.get("type")
+        if etype == "spawn":
+            t = ev.get("team")
+            if t in (TEAM_CAT, TEAM_ENEMY):
+                rec = self.match_stats[t]
+                rec["spawns"] += 1
+                ukey = str(ev.get("key") or ev.get("name") or "unit")
+                uname = str(ev.get("name") or ukey)
+                u_entry = rec["unit_stats"].get(ukey)
+                if u_entry is None:
+                    u_entry = {"key": ukey, "name": uname, "spawns": 0, "damage": 0}
+                    rec["unit_stats"][ukey] = u_entry
+                u_entry["spawns"] += 1
+        elif etype == "damage":
+            atk_team = ev.get("attacker_team")
+            if atk_team not in (TEAM_CAT, TEAM_ENEMY):
+                tgt_team = ev.get("team")
+                if tgt_team in (TEAM_CAT, TEAM_ENEMY):
+                    atk_team = 1 - tgt_team
+            if atk_team in (TEAM_CAT, TEAM_ENEMY):
+                dmg = max(0, int(ev.get("damage", 0)))
+                rec = self.match_stats[atk_team]
+                rec["damage"] += dmg
+                ukey = str(ev.get("attacker_key") or "")
+                uname = str(ev.get("attacker_name") or "")
+                if ukey and ukey != "__cannon__" and uname:
+                    u_entry = rec["unit_stats"].get(ukey)
+                    if u_entry is None:
+                        u_entry = {"key": ukey, "name": uname, "spawns": 0, "damage": 0}
+                        rec["unit_stats"][ukey] = u_entry
+                    u_entry["damage"] += dmg
+        elif etype == "death":
+            tgt_team = ev.get("team")
+            if tgt_team in (TEAM_CAT, TEAM_ENEMY):
+                self.match_stats[1 - tgt_team]["kills"] += 1
+
+    def join_guest(self, guest_name: str = "P2 挑戰者", guest_deck: Optional[List[str]] = None, guest_talent_overrides: Optional[Dict[str, List[int]]] = None, guest_cannon_type: str = "normal", guest_cat_levels: Optional[Dict[str, int]] = None) -> str:
         with self.lock:
             self.guest_name = guest_name or "P2 挑戰者"
             self.guest_token = secrets.token_urlsafe(24)
             self.p2_deck = filter_room_deck(guest_deck or self.p2_deck, self.guest_name) or list(DEFAULT_PVP_DECK)
             if isinstance(guest_talent_overrides, dict):
                 self.p2_talent_overrides = dict(guest_talent_overrides)
+            self.p2_cannon_type = guest_cannon_type if guest_cannon_type in VALID_CANNON_TYPES else "normal"
+            if isinstance(guest_cat_levels, dict):
+                self.p2_cat_levels = {str(k): max(1, int(v)) for k, v in guest_cat_levels.items() if isinstance(v, (int, float))}
             self.vs_ai = False
             self._init_simulation()
             self.last_active = time.time()
@@ -383,6 +475,51 @@ class BattleRoom:
                     self.sim.p2_deployer.cat_levels["__max__"] = True
                 self.frame_cond.notify_all()
                 return True
+            if action == "UPDATE_CANNON":
+                ctype = str(payload or "normal").strip()
+                if ctype in VALID_CANNON_TYPES:
+                    if team_id == TEAM_CAT:
+                        self.p1_cannon_type = ctype
+                    else:
+                        self.p2_cannon_type = ctype
+                    if self.sim is not None:
+                        self.sim.cannon_types[team_id] = ctype
+                    self.frame_cond.notify_all()
+                    return True
+                return False
+            if action == "UPDATE_CAT_LEVELS":
+                if isinstance(payload, dict):
+                    clean_lvs = {str(k): max(1, int(v)) for k, v in payload.items() if isinstance(v, (int, float))}
+                    if team_id == TEAM_CAT:
+                        self.p1_cat_levels = clean_lvs
+                    else:
+                        self.p2_cat_levels = clean_lvs
+                    if self.sim is not None and team_id in self.sim.deployers:
+                        d_lvs = {"__max__": True}
+                        d_lvs.update(clean_lvs)
+                        self.sim.deployers[team_id].cat_levels = d_lvs
+                    self.frame_cond.notify_all()
+                    return True
+                return False
+            if action == "UPDATE_STAGE":
+                if isinstance(payload, dict):
+                    changed_len = False
+                    bg_id = payload.get("stage_bg")
+                    if isinstance(bg_id, str) and bg_id in VALID_BG_IDS:
+                        self.stage_bg = bg_id
+                    if "stage_length" in payload:
+                        try:
+                            new_len = max(3000, min(7000, int(payload["stage_length"])))
+                            if new_len != self.stage_length:
+                                self.stage_length = new_len
+                                changed_len = True
+                        except Exception:
+                            pass
+                    if changed_len and payload.get("restart"):
+                        self._init_simulation()
+                    self.frame_cond.notify_all()
+                    return True
+                return False
             if self.sim is None or self.sim.game_over:
                 return False
             res = False
@@ -401,6 +538,21 @@ class BattleRoom:
             if res:
                 self.frame_cond.notify_all()
             return res
+
+    def _serialize_team_stats(self, t_id: int) -> Dict[str, Any]:
+        rec = self.match_stats.get(t_id, {})
+        unit_stats = rec.get("unit_stats", {})
+        mvp = None
+        if unit_stats:
+            top = max(unit_stats.values(), key=lambda x: (x["damage"], x["spawns"]))
+            if top["damage"] > 0 or top["spawns"] > 0:
+                mvp = dict(top)
+        return {
+            "spawns": int(rec.get("spawns", 0)),
+            "damage": int(rec.get("damage", 0)),
+            "kills": int(rec.get("kills", 0)),
+            "mvp": mvp,
+        }
 
     def _update_ai(self):
         """Tactical Battle Cats PvP AI with frontline distance and threat assessment."""
@@ -469,6 +621,7 @@ class BattleRoom:
                 self.sim.step()
                 evs = self.sim.consume_visual_events()
                 for ev in evs:
+                    self._record_match_event(ev)
                     self.event_log_id += 1
                     self.recent_events.append({
                         "id": self.event_log_id,
@@ -553,6 +706,14 @@ class BattleRoom:
                             "shield": int(getattr(u, "aku_shield", 0)),
                             "barrier": int(getattr(u, "barrier", 0)),
                             "curse": int(getattr(u, "curse_timer", 0)),
+                            "wkn": int(getattr(u, "weaken_timer", 0)),
+                            "ddg": int(getattr(u, "dodge_timer", 0)),
+                            "str_on": bool(
+                                u.abilities.get("strengthen_hp_pct", 0) > 0
+                                and u.hp > 0
+                                and u.hp * 100 <= u.max_hp * u.abilities.get("strengthen_hp_pct", 0)
+                                and int(getattr(u, "curse_timer", 0)) <= 0
+                            ),
                         })
                         if u.spec.get("portrait"):
                             units_out[-1]["portrait"] = u.spec["portrait"]
@@ -598,6 +759,8 @@ class BattleRoom:
                     "castle_max_hp": int(castle.max_hp) if castle else 1,
                     "castle_x": float(castle.pos_x) if castle else (700.0 if t_id == TEAM_ENEMY else float(sim.battlefield_length - 700.0)),
                     "cannon_range": float(sim.cannon_ranges.get(t_id, sim.cannon_range)),
+                    "cannon_type": str(sim.cannon_types.get(t_id, "normal")),
+                    "stats": self._serialize_team_stats(t_id),
                     "cards": cards,
                 }
 
@@ -613,6 +776,8 @@ class BattleRoom:
                 "speed_mult": self.speed_mult,
                 "frame": sim.current_frame,
                 "length": sim.battlefield_length,
+                "stage_bg": self.stage_bg,
+                "rich_cat": self.rich_cat,
                 "cannon_range": sim.cannon_range,
                 "game_over": sim.game_over,
                 "winner": sim.winner,
@@ -681,13 +846,33 @@ class RoomManager:
             ("fx_wavestop", "skill_wave_stop.mamodel", "skill000.imgcut", "skill000.png", {"play": "skill_wave_stop.maanim"}),
             ("fx_wavestop_e", "skill_wave_stop_e.mamodel", "skill000.imgcut", "skill000.png", {"play": "skill_wave_stop_e.maanim"}),
             ("fx_cannon_pillar", "nyankoCastle_001_00_00.mamodel", "nyankoCastle_001_00_00.imgcut", "nyankoCastle_001_00_00.png", {"play": "nyankoCastle_001_00_00.maanim"}),
+            ("fx_cannon_iron", "nyankoCastle_001_02_00.mamodel", "nyankoCastle_001_02_00.imgcut", "nyankoCastle_001_02_00.png", {"play": "nyankoCastle_001_02_00.maanim"}),
+            ("fx_cannon_thunder", "nyankoCastle_001_03_00.mamodel", "nyankoCastle_001_03_00.imgcut", "nyankoCastle_001_03_00.png", {"play": "nyankoCastle_001_03_00.maanim"}),
+            ("fx_cannon_thunder_hit", "nyankoCastle_001_03_01.mamodel", "nyankoCastle_001_03_00.imgcut", "nyankoCastle_001_03_00.png", {"play": "nyankoCastle_001_03_01.maanim"}),
+            ("fx_cannon_water", "nyankoCastle_001_04_00.mamodel", "nyankoCastle_001_04_00.imgcut", "nyankoCastle_001_04_00.png", {"play": "nyankoCastle_001_04_00.maanim"}),
+            ("fx_cannon_water_wave", "nyankoCastle_001_04_01.mamodel", "nyankoCastle_001_04_00.imgcut", "nyankoCastle_001_04_00.png", {"play": "nyankoCastle_001_04_01.maanim"}),
+            ("fx_cannon_breaker", "nyankoCastle_001_06_00.mamodel", "nyankoCastle_001_06_00.imgcut", "nyankoCastle_001_06_00.png", {"play": "nyankoCastle_001_06_00.maanim"}),
+            ("fx_cannon_breaker_blast", "nyankoCastle_001_06_01.mamodel", "nyankoCastle_001_06_00.imgcut", "nyankoCastle_001_06_00.png", {"play": "nyankoCastle_001_06_01.maanim"}),
+            ("fx_cannon_curse", "nyankoCastle_001_07_00.mamodel", "nyankoCastle_001_07_00.imgcut", "nyankoCastle_001_07_00.png", {"play": "nyankoCastle_001_07_00.maanim"}),
+            ("fx_skill_stop", "skill_stop.mamodel", "skill000.imgcut", "skill000.png", {"play": "skill_stop.maanim"}),
+            ("fx_skill_slow", "skill_slow.mamodel", "skill000.imgcut", "skill000.png", {"play": "skill_slow.maanim"}),
+            ("fx_skill_down", "skill_down.mamodel", "skill000.imgcut", "skill000.png", {"play": "skill_down.maanim"}),
+            ("fx_skill_up", "skill_up.mamodel", "skill000.imgcut", "skill000.png", {"play": "skill_up.maanim"}),
+            ("fx_skill_curse", "skill_curse.mamodel", "skill003.imgcut", "skill003.png", {"play": "skill_curse.maanim"}),
+            ("fx_skill_savage", "skill_strong_attack.mamodel", "skill006.imgcut", "skill006.png", {"play": "skill_strong_attack.maanim"}),
+            ("fx_skill_zk", "skill_zombie_strong.mamodel", "skill001.imgcut", "skill001.png", {"play": "skill_zombie_strong.maanim"}),
+            ("fx_skill_barrier", "skill_barrier.mamodel", "skill002.imgcut", "skill002.png", {"during": "skill_barrier_during.maanim", "break": "skill_barrier_breaker.maanim", "destroy": "skill_barrier_destruction.maanim"}),
+            ("fx_skill_demonshield", "skill_demonshield.mamodel", "skill014.imgcut", "skill014.png", {"idle": "skill_demonshield00.maanim", "hit": "skill_demonshield01.maanim", "break": "skill_demonshield_breaker.maanim", "destroy": "skill_demonshield_destruction.maanim", "revive": "skill_demonshield_revive.maanim"}),
+            ("fx_skill_dodge", "skill_attack_invalid.mamodel", "skill007.imgcut", "skill007.png", {"play": "skill_attack_invalid.maanim"}),
+            ("fx_skill_toxic", "skill_percentage_attack.mamodel", "skill008.imgcut", "skill008.png", {"play": "skill_percentage_attack.maanim"}),
+            ("fx_skill_warp", "skill_warp.mamodel", "skill002.imgcut", "skill002.png", {"enter": "skill_warp_entrance.maanim", "exit": "skill_warp_exit.maanim"}),
         ]
         for fx_code, m_fn, c_fn, p_fn, a_map in skill_fx_specs:
             r = serialize_skill_rig_to_dict(ASSET_DIR, fx_code, m_fn, c_fn, p_fn, a_map)
             if r:
                 self.rigs_cache[fx_code] = r
 
-    def create_room(self, custom_code: str = "", host_name: str = "P1 房主", vs_ai: bool = False, host_deck: Optional[List[str]] = None, cat_level: int = 30, host_talent_overrides: Optional[Dict[str, List[int]]] = None) -> BattleRoom:
+    def create_room(self, custom_code: str = "", host_name: str = "P1 房主", vs_ai: bool = False, host_deck: Optional[List[str]] = None, cat_level: int = 30, host_talent_overrides: Optional[Dict[str, List[int]]] = None, stage_bg: str = "bg000", stage_length: int = 5200, host_cannon_type: str = "normal", host_cat_levels: Optional[Dict[str, int]] = None, rich_cat: bool = False) -> BattleRoom:
         with self.lock:
             code = custom_code.strip()
             if not code:
@@ -698,7 +883,7 @@ class RoomManager:
                         break
                 if not code:
                     code = "8888"
-            room = BattleRoom(room_code=code, host_name=host_name, vs_ai=vs_ai, host_deck=host_deck, cat_level=cat_level, host_talent_overrides=host_talent_overrides)
+            room = BattleRoom(room_code=code, host_name=host_name, vs_ai=vs_ai, host_deck=host_deck, cat_level=cat_level, host_talent_overrides=host_talent_overrides, stage_bg=stage_bg, stage_length=stage_length, host_cannon_type=host_cannon_type, host_cat_levels=host_cat_levels, rich_cat=rich_cat)
             self.rooms[code] = room
             return room
 
@@ -939,6 +1124,8 @@ class BattleCatsWebHandler(BaseHTTPRequestHandler):
                 "base_cats": base_cats,
                 "custom_units": CustomUnitLoader.export_all_specs(),
                 "builtin_unit": {**BUILTIN_UNIT, "player_name": BUILTIN_PLAYER_NAME},
+                "stage_bgs": STAGE_BG_CATALOG,
+                "cannon_types": CANNON_TYPE_CATALOG,
                 "rooms": ROOM_MGR.list_rooms(),
             })
 
@@ -1022,7 +1209,12 @@ class BattleCatsWebHandler(BaseHTTPRequestHandler):
             deck = body.get("deck")
             cat_level = int(body.get("cat_level", 30) or 30)
             talent_ov = body.get("talent_overrides") if isinstance(body.get("talent_overrides"), dict) else None
-            rm = ROOM_MGR.create_room(custom_code=room_code, host_name=host_name, vs_ai=vs_ai, host_deck=deck, cat_level=cat_level, host_talent_overrides=talent_ov)
+            stage_bg = str(body.get("stage_bg", "bg000") or "bg000")
+            stage_length = int(body.get("stage_length", 5200) or 5200)
+            cannon_type = str(body.get("cannon_type", "normal") or "normal")
+            cat_levels = body.get("cat_levels") if isinstance(body.get("cat_levels"), dict) else None
+            rich_cat = bool(body.get("rich_cat", False))
+            rm = ROOM_MGR.create_room(custom_code=room_code, host_name=host_name, vs_ai=vs_ai, host_deck=deck, cat_level=cat_level, host_talent_overrides=talent_ov, stage_bg=stage_bg, stage_length=stage_length, host_cannon_type=cannon_type, host_cat_levels=cat_levels, rich_cat=rich_cat)
             return self._send_json({
                 "ok": True,
                 "room_code": rm.room_code,
@@ -1042,7 +1234,9 @@ class BattleCatsWebHandler(BaseHTTPRequestHandler):
             guest_name = str(body.get("player_name", "P2 挑戰者")).strip() or "P2 挑戰者"
             deck = body.get("deck")
             talent_ov = body.get("talent_overrides") if isinstance(body.get("talent_overrides"), dict) else None
-            player_token = rm.join_guest(guest_name=guest_name, guest_deck=deck, guest_talent_overrides=talent_ov)
+            cannon_type = str(body.get("cannon_type", "normal") or "normal")
+            cat_levels = body.get("cat_levels") if isinstance(body.get("cat_levels"), dict) else None
+            player_token = rm.join_guest(guest_name=guest_name, guest_deck=deck, guest_talent_overrides=talent_ov, guest_cannon_type=cannon_type, guest_cat_levels=cat_levels)
             return self._send_json({
                 "ok": True,
                 "room_code": rm.room_code,

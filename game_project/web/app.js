@@ -50,6 +50,47 @@ let previewFrame = 0;
 let selectedRarityFilter = "ALL";
 let rosterSearchQuery = "";
 let onlyTalentedFilter = false;
+const selectedTraitFilters = new Set();
+const selectedAbilityFilters = new Set();
+let cpuAutoBattleEnabled = false;
+let cpuAutoBattleTimer = null;
+let STAGE_BGS = [
+  { id: "bg000", name: "經典草原 (世界篇)", sky_hex: "#8bdbfe" },
+];
+let CANNON_TYPES = [
+  { id: "normal", name: "普通貓咪砲 (擊退＋全體波動)", short: "普通砲" },
+  { id: "slow", name: "緩速砲 (大範圍緩速 4 秒)", short: "緩速砲" },
+  { id: "iron_wall", name: "鐵壁砲 (召喚鋼鐵盾護陣)", short: "鐵壁砲" },
+  { id: "thunderbolt", name: "雷射砲 (落雷暫停 2.5 秒)", short: "雷射砲" },
+  { id: "waterblast", name: "水砲 (對鋼鐵敵 30% 最大HP)", short: "水砲" },
+  { id: "breakerblast", name: "破盾砲 (破宇宙盾／惡魔盾＋強擊退)", short: "破盾砲" },
+  { id: "curseblast", name: "詛咒砲 (大範圍詛咒封印特性)", short: "詛咒砲" },
+];
+let selectedStageBg = "bg000";
+let selectedStageLength = 5200;
+let selectedCannonType = "normal";
+let activeDeckPresetSlot = 0;
+let DECK_PRESET_SLOTS = [null, null, null];
+let CAT_LEVEL_OVERRIDES = {};
+try {
+  const sBg = localStorage.getItem("bc_stage_bg_v1"); if (sBg) selectedStageBg = sBg;
+  const sLen = parseInt(localStorage.getItem("bc_stage_len_v1") || "", 10); if (sLen >= 3000) selectedStageLength = sLen;
+  const sCan = localStorage.getItem("bc_cannon_type_v1"); if (sCan) selectedCannonType = sCan;
+  const sDp = localStorage.getItem("bc_deck_presets_v1");
+  if (sDp) {
+    const parsed = JSON.parse(sDp);
+    if (parsed && Array.isArray(parsed.slots)) {
+      DECK_PRESET_SLOTS = parsed.slots.slice(0, 3);
+      while (DECK_PRESET_SLOTS.length < 3) DECK_PRESET_SLOTS.push(null);
+      activeDeckPresetSlot = Math.max(0, Math.min(2, Number(parsed.activeSlot) || 0));
+    }
+  }
+  const sLvs = localStorage.getItem("bc_cat_levels_v1");
+  if (sLvs) {
+    const parsed = JSON.parse(sLvs);
+    if (parsed && typeof parsed === "object") CAT_LEVEL_OVERRIDES = parsed;
+  }
+} catch (_) {}
 let selectedCatLevel = 30;
 let inspectedItem = null;
 let formationPreviewAnim = "walk";
@@ -132,11 +173,370 @@ async function refreshActiveCombos() {
     if (combos.length === 0) {
       bar.innerHTML = `<span style="color:#6c7e9e;font-size:11px;">目前編隊未觸發貓咪聯組（可搭配同系列角色觸發）</span>`;
     } else {
-      bar.innerHTML = combos.map(c =>
-        `<span style="display:inline-block;background:rgba(245,185,21,0.16);border:1px solid rgba(245,185,21,0.45);color:#ffe066;font-size:11px;font-weight:800;padding:2px 8px;border-radius:6px;margin-right:6px;">🌟 ${c.name} [${c.size}]</span>`
-      ).join("");
+      const bookIcon = renderImg015Icon([641, 237, 97, 59], 22, "貓咪聯組");
+      bar.innerHTML = `<span style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;justify-content:center;">${bookIcon}` + combos.map(c =>
+        `<span style="display:inline-block;background:rgba(245,185,21,0.18);border:1px solid rgba(251,191,36,0.6);color:#ffe066;font-size:11px;font-weight:800;padding:2px 8px;border-radius:6px;">${c.name} [${c.size}]</span>`
+      ).join("") + `</span>`;
     }
   } catch (_) {}
+}
+
+// Official PONOS img015.png (1024x1178) sprite-cut helpers
+function renderImg015Icon(rect, heightPx = 20, title = "") {
+  if (!rect) return "";
+  const [x, y, w, h] = rect;
+  const scale = heightPx / h;
+  const widthPx = Math.round(w * scale);
+  const bgW = (1024 * scale).toFixed(2);
+  const bgH = (1178 * scale).toFixed(2);
+  const posX = (-x * scale).toFixed(2);
+  const posY = (-y * scale).toFixed(2);
+  const tAttr = title ? ` title="${String(title).replace(/"/g, "&quot;")}"` : "";
+  return `<span class="bc-icon"${tAttr} style="width:${widthPx}px;height:${heightPx}px;background-size:${bgW}px ${bgH}px;background-position:${posX}px ${posY}px;"></span>`;
+}
+
+const IMG015_TRAIT_CUTS = {
+  red: { rect: [654, 902, 51, 51], label: "紅色敵人" },
+  floating: { rect: [707, 902, 51, 51], label: "飄浮敵人" },
+  black: { rect: [760, 902, 51, 51], label: "黑色敵人" },
+  metal: { rect: [813, 902, 51, 51], label: "鋼鐵敵人" },
+  angel: { rect: [866, 919, 51, 51], label: "天使" },
+  alien: { rect: [919, 902, 51, 51], label: "異星戰士" },
+  zombie: { rect: [654, 955, 51, 51], label: "不死生物" },
+  relic: { rect: [707, 955, 51, 51], label: "古代種" },
+  aku: { rect: [760, 955, 51, 51], label: "惡魔" },
+  traitless: { rect: [813, 955, 51, 51], label: "無屬性" },
+};
+
+const IMG015_ABILITY_CUTS = {
+  area: [701, 108, 51, 51],
+  single: [813, 589, 51, 51],
+  ld: [707, 536, 51, 51],
+  weaken: [648, 2, 51, 51],
+  freeze: [754, 2, 51, 51],
+  slow: [913, 55, 51, 51],
+  kb: [807, 2, 51, 51],
+  strengthen: [860, 2, 51, 51],
+  survive: [860, 55, 51, 51],
+  base_destroyer: [913, 2, 51, 51],
+  crit: [966, 2, 51, 51],
+  savage: [919, 642, 51, 51],
+  wave: [966, 55, 51, 51],
+  mini_wave: [919, 972, 51, 51],
+  wave_blocker: [972, 536, 51, 51],
+  surge: [760, 589, 51, 51],
+  mini_surge: [815, 743, 51, 51],
+  explosion: [484, 789, 51, 51],
+  strong: [701, 2, 51, 51],
+  massive: [123, 684, 40, 40],
+  resistant: [123, 726, 40, 40],
+  zombie_killer: [410, 856, 51, 51],
+  barrier_break: [165, 536, 51, 51],
+  shield_pierce: [145, 589, 51, 51],
+  extra_money: [807, 55, 51, 51],
+  wave_immune: [654, 536, 51, 51],
+  weaken_immune: [760, 536, 51, 51],
+  freeze_immune: [813, 536, 51, 51],
+  kb_immune: [866, 536, 51, 51],
+  slow_immune: [919, 536, 51, 51],
+  surge_immune: [654, 589, 51, 51],
+  explosion_immune: [107, 1011, 51, 51],
+  colossus: [54, 1011, 51, 51],
+  behemoth: [486, 939, 40, 40],
+  sage: [218, 536, 51, 51],
+};
+
+function saveDeckPresetSlots() {
+  try {
+    DECK_PRESET_SLOTS[activeDeckPresetSlot] = [...SELECTED_DECK];
+    localStorage.setItem("bc_deck_presets_v1", JSON.stringify({
+      activeSlot: activeDeckPresetSlot,
+      slots: DECK_PRESET_SLOTS,
+    }));
+  } catch (_) {}
+}
+
+function updateDeckPresetTabsUI() {
+  const wrap = document.getElementById("deckPresetTabs");
+  if (!wrap) return;
+  Array.from(wrap.querySelectorAll(".deck-preset-tab")).forEach((btn, idx) => {
+    btn.classList.toggle("active", idx === activeDeckPresetSlot);
+  });
+}
+
+function switchDeckPresetSlot(slotIdx) {
+  const nextSlot = Math.max(0, Math.min(2, Number(slotIdx) || 0));
+  if (nextSlot === activeDeckPresetSlot) return;
+  saveDeckPresetSlots();
+  activeDeckPresetSlot = nextSlot;
+  const saved = DECK_PRESET_SLOTS[activeDeckPresetSlot];
+  if (Array.isArray(saved) && saved.length > 0) {
+    SELECTED_DECK = saved.slice(0, 10);
+  } else {
+    DECK_PRESET_SLOTS[activeDeckPresetSlot] = [...SELECTED_DECK];
+  }
+  saveDeckPresetSlots();
+  updateDeckPresetTabsUI();
+  renderDeckSelector();
+  syncDeckIfInRoom();
+  showToast(`已切換至「編隊 ${activeDeckPresetSlot + 1}」！`);
+}
+
+function setSelectedCannon(ctype) {
+  selectedCannonType = ctype || "normal";
+  try { localStorage.setItem("bc_cannon_type_v1", selectedCannonType); } catch (_) {}
+  ["hostCannonSelect", "joinCannonSelect", "formationCannonSelect"].forEach(id => {
+    const el = document.getElementById(id);
+    if (el && el.value !== selectedCannonType) el.value = selectedCannonType;
+  });
+  if (currentRoomCode) {
+    sendRoomAction("UPDATE_CANNON", selectedCannonType);
+  }
+  const cObj = CANNON_TYPES.find(c => c.id === selectedCannonType);
+  if (cObj) showToast(`已裝備貓咪砲：${cObj.short || cObj.name}`);
+}
+
+function onStageSettingChange() {
+  const bgEl = document.getElementById("stageBgSelect");
+  const lenEl = document.getElementById("stageLengthSelect");
+  if (bgEl && bgEl.value) selectedStageBg = bgEl.value;
+  if (lenEl && lenEl.value) selectedStageLength = parseInt(lenEl.value, 10) || 5200;
+  try {
+    localStorage.setItem("bc_stage_bg_v1", selectedStageBg);
+    localStorage.setItem("bc_stage_len_v1", String(selectedStageLength));
+  } catch (_) {}
+  const bBgEl = document.getElementById("battleBgSelect");
+  if (bBgEl && bBgEl.value !== selectedStageBg) bBgEl.value = selectedStageBg;
+}
+
+function changeBattleBackground(bgId) {
+  if (!bgId) return;
+  selectedStageBg = bgId;
+  try { localStorage.setItem("bc_stage_bg_v1", bgId); } catch (_) {}
+  const sBgEl = document.getElementById("stageBgSelect");
+  if (sBgEl) sBgEl.value = bgId;
+  loadImage(`bg_${bgId}`, `/assets/${bgId}.png`);
+  if (roomState) roomState.stage_bg = bgId;
+  if (currentRoomCode) {
+    sendRoomAction("UPDATE_STAGE", { stage_bg: bgId });
+  }
+  const meta = STAGE_BGS.find(b => b.id === bgId);
+  if (meta) showToast(`戰場背景切換為：${meta.name}`);
+}
+
+function saveCatLevelOverrides() {
+  try {
+    localStorage.setItem("bc_cat_levels_v1", JSON.stringify(CAT_LEVEL_OVERRIDES));
+  } catch (_) {}
+}
+
+function getEffectiveUnitLevel(rawCat) {
+  if (!rawCat || rawCat.custom) return 1;
+  const maxLv = rawCat.max_level || 50;
+  const ov = CAT_LEVEL_OVERRIDES[rawCat.key];
+  if (typeof ov === "number" && Number.isFinite(ov) && ov >= 1) {
+    return Math.max(1, Math.min(Math.max(50, maxLv), Math.round(ov)));
+  }
+  return maxLv;
+}
+
+function adjustCatLevel(unitKey, modeOrDelta) {
+  const raw = BASE_CATS.find(c => c.key === unitKey);
+  if (!raw) return;
+  const maxLv = raw.max_level || 50;
+  const cap = Math.max(50, maxLv);
+  const curLv = getEffectiveUnitLevel(raw);
+  let nextLv = curLv;
+  if (modeOrDelta === "MAX") {
+    delete CAT_LEVEL_OVERRIDES[unitKey];
+    nextLv = maxLv;
+  } else if (modeOrDelta === "LV50") {
+    nextLv = Math.min(cap, 50);
+    CAT_LEVEL_OVERRIDES[unitKey] = nextLv;
+  } else if (modeOrDelta === "LV30") {
+    nextLv = Math.min(cap, 30);
+    CAT_LEVEL_OVERRIDES[unitKey] = nextLv;
+  } else {
+    nextLv = Math.max(1, Math.min(cap, curLv + Number(modeOrDelta || 0)));
+    if (nextLv === maxLv) delete CAT_LEVEL_OVERRIDES[unitKey];
+    else CAT_LEVEL_OVERRIDES[unitKey] = nextLv;
+  }
+  saveCatLevelOverrides();
+  renderDeckSelector();
+  const updated = getAllSelectableUnits().find(x => x.key === unitKey);
+  if (updated) inspectCat(updated);
+  if (currentRoomCode) {
+    sendRoomAction("UPDATE_CAT_LEVELS", CAT_LEVEL_OVERRIDES);
+  }
+  showToast(`已調整「${raw.name}」等級為 Lv.${nextLv}`);
+}
+
+const ABILITY_FILTER_DEFS = [
+  { id: "wave", label: "波動", cut: "wave", test: ab => ab.wave_prob > 0 },
+  { id: "surge", label: "烈波", cut: "surge", test: ab => ab.surge_prob > 0 },
+  { id: "explosion", label: "爆波", cut: "explosion", test: ab => ab.explosion_prob > 0 },
+  { id: "crit", label: "暴擊", cut: "crit", test: ab => ab.crit_prob > 0 },
+  { id: "savage", label: "渾身", cut: "savage", test: ab => ab.savage_blow_prob > 0 },
+  { id: "freeze", label: "暫停", cut: "freeze", test: ab => ab.freeze_prob > 0 },
+  { id: "slow", label: "緩速", cut: "slow", test: ab => ab.slow_prob > 0 },
+  { id: "kb", label: "擊退", cut: "kb", test: ab => ab.kb_prob > 0 },
+  { id: "ld", label: "遠方", cut: "ld", test: ab => !!(ab.ld_start && ab.ld_range) },
+  { id: "barrier", label: "破盾", cut: "barrier_break", test: ab => ab.barrier_break_prob > 0 || ab.shield_pierce_prob > 0 },
+  { id: "wave_blocker", label: "滅波", cut: "wave_blocker", test: ab => !!ab.wave_blocker },
+  { id: "zk", label: "終結不死", cut: "zombie_killer", test: ab => !!ab.zombie_killer },
+];
+
+function toggleTraitFilter(tr) {
+  if (selectedTraitFilters.has(tr)) selectedTraitFilters.delete(tr);
+  else selectedTraitFilters.add(tr);
+  renderDeckSelector();
+}
+
+function toggleAbilityFilter(abId) {
+  if (selectedAbilityFilters.has(abId)) selectedAbilityFilters.delete(abId);
+  else selectedAbilityFilters.add(abId);
+  renderDeckSelector();
+}
+
+function clearTraitAbilityFilters() {
+  selectedTraitFilters.clear();
+  selectedAbilityFilters.clear();
+  renderDeckSelector();
+}
+
+function renderTraitAbilityFilterBar() {
+  const bar = document.getElementById("traitAbilityFilterBar");
+  if (!bar) return;
+  const traitHtml = Object.entries(IMG015_TRAIT_CUTS).map(([tr, info]) => {
+    const active = selectedTraitFilters.has(tr);
+    return `<button type="button" class="ta-chip ${active ? "active" : ""}" onclick="toggleTraitFilter('${tr}')" title="篩選目標屬性：${info.label}">${renderImg015Icon(info.rect, 17, info.label)}</button>`;
+  }).join("");
+  const abHtml = ABILITY_FILTER_DEFS.map(def => {
+    const active = selectedAbilityFilters.has(def.id);
+    const rect = IMG015_ABILITY_CUTS[def.cut];
+    return `<button type="button" class="ta-chip ${active ? "active" : ""}" onclick="toggleAbilityFilter('${def.id}')">${rect ? renderImg015Icon(rect, 17, def.label) : ""}<span>${def.label}</span></button>`;
+  }).join("");
+  const hasAny = selectedTraitFilters.size > 0 || selectedAbilityFilters.size > 0;
+  const clearHtml = hasAny
+    ? `<button type="button" class="ta-chip" style="border-color:#dc2626;color:#fca5a5;" onclick="clearTraitAbilityFilters()">清除篩選</button>`
+    : "";
+  bar.innerHTML = `<span style="font-size:11px;font-weight:900;color:#fbbf24;margin-right:2px;">圖鑑篩選：</span>${traitHtml}<span style="color:#6b491c;">|</span>${abHtml}${clearHtml}`;
+}
+
+function exportProfileJson() {
+  saveDeckPresetSlots();
+  const payload = {
+    version: 1,
+    decks: DECK_PRESET_SLOTS,
+    activeSlot: activeDeckPresetSlot,
+    catLevels: CAT_LEVEL_OVERRIDES,
+    talents: TALENT_OVERRIDES,
+    cannon: selectedCannonType,
+    stageBg: selectedStageBg,
+    stageLength: selectedStageLength,
+  };
+  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = "battle_cats_pvp_profile.json";
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  showToast("已匯出個人 PvP 編隊與練度設定檔！");
+}
+
+function importProfileJson(inputEl) {
+  const file = inputEl && inputEl.files && inputEl.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    try {
+      const data = JSON.parse(String(reader.result || "{}"));
+      if (Array.isArray(data.decks)) {
+        DECK_PRESET_SLOTS = data.decks.slice(0, 3);
+        while (DECK_PRESET_SLOTS.length < 3) DECK_PRESET_SLOTS.push(null);
+        activeDeckPresetSlot = Math.max(0, Math.min(2, Number(data.activeSlot) || 0));
+        if (Array.isArray(DECK_PRESET_SLOTS[activeDeckPresetSlot]) && DECK_PRESET_SLOTS[activeDeckPresetSlot].length > 0) {
+          SELECTED_DECK = DECK_PRESET_SLOTS[activeDeckPresetSlot].slice(0, 10);
+        }
+        saveDeckPresetSlots();
+        updateDeckPresetTabsUI();
+      }
+      if (data.catLevels && typeof data.catLevels === "object") {
+        CAT_LEVEL_OVERRIDES = data.catLevels;
+        saveCatLevelOverrides();
+      }
+      if (data.talents && typeof data.talents === "object") {
+        TALENT_OVERRIDES = data.talents;
+        saveTalentOverrides();
+      }
+      if (typeof data.cannon === "string") setSelectedCannon(data.cannon);
+      if (typeof data.stageBg === "string") {
+        selectedStageBg = data.stageBg;
+        const sBg = document.getElementById("stageBgSelect");
+        if (sBg) sBg.value = data.stageBg;
+      }
+      if (typeof data.stageLength === "number") {
+        selectedStageLength = data.stageLength;
+        const sLen = document.getElementById("stageLengthSelect");
+        if (sLen) sLen.value = String(data.stageLength);
+      }
+      renderDeckSelector();
+      syncDeckIfInRoom();
+      if (currentRoomCode) {
+        sendRoomAction("UPDATE_TALENTS", TALENT_OVERRIDES);
+        sendRoomAction("UPDATE_CAT_LEVELS", CAT_LEVEL_OVERRIDES);
+      }
+      showToast("已成功匯入個人 PvP 設定檔！");
+    } catch (err) {
+      showToast("匯入失敗：JSON 格式錯誤");
+    } finally {
+      inputEl.value = "";
+    }
+  };
+  reader.readAsText(file);
+}
+
+function toggleCpuAutoBattle() {
+  cpuAutoBattleEnabled = !cpuAutoBattleEnabled;
+  const btn = document.getElementById("cpuAutoBattleBtn");
+  if (btn) {
+    btn.textContent = cpuAutoBattleEnabled ? "貓咪電腦：開" : "貓咪電腦：關";
+    btn.style.background = cpuAutoBattleEnabled ? "#b45309" : "";
+    btn.style.color = cpuAutoBattleEnabled ? "#fef08a" : "";
+    btn.style.borderColor = cpuAutoBattleEnabled ? "#facc15" : "";
+  }
+  if (cpuAutoBattleTimer) {
+    clearInterval(cpuAutoBattleTimer);
+    cpuAutoBattleTimer = null;
+  }
+  if (cpuAutoBattleEnabled) {
+    cpuAutoBattleTimer = setInterval(runCpuAutoBattleStep, 450);
+    showToast("已開啟貓咪電腦（自動出兵／升級錢包／放砲）！");
+  } else {
+    showToast("已關閉貓咪電腦，恢復純手動操作。");
+  }
+}
+
+function runCpuAutoBattleStep() {
+  if (!cpuAutoBattleEnabled || !currentRoomCode || !roomState || roomState.status !== "PLAYING" || roomState.game_over) return;
+  const myHud = roomState.teams && roomState.teams[String(myTeam)];
+  if (!myHud) return;
+  if (myHud.cannon_charge >= myHud.cannon_max) {
+    sendRoomAction("FIRE_CANNON");
+    return;
+  }
+  if (myHud.worker_cost && myHud.money >= myHud.worker_cost && myHud.worker_lv < 8) {
+    sendRoomAction("UPGRADE_WORKER");
+    return;
+  }
+  const cards = Array.isArray(myHud.cards) ? myHud.cards : [];
+  const ready = cards.filter(c => c.cd <= 0 && myHud.money >= c.cost);
+  if (ready.length > 0) {
+    // Prefer meatshield or highest affordable card slightly randomly for balanced pressure
+    const pick = ready[Math.floor(Math.random() * ready.length)];
+    sendRoomAction("SPAWN_UNIT", pick.slot);
+  }
 }
 
 function ensureRigLoaded(rigCode) {
@@ -190,6 +590,9 @@ let fxToxic = [];
 let fxCurse = [];
 let fxWarp = [];
 let fxShieldShatters = [];
+let fxSavageBlows = [];
+let fxZombieKills = [];
+let fxDodges = [];
 let cameraShake = { timer: 0, intensity: 0, dx: 0, dy: 0 };
 let unitVisualState = new Map();
 
@@ -278,6 +681,7 @@ const CORE_TEXTURES = {
   ec000: "/assets/ec000_tw.png",
   castle_turret: "/assets/nyankoCastle_000_00.png",
   castle_beam: "/assets/nyankoCastle_001_00_00.png",
+  cannon_slow: "/assets/nyankoCastle_001_01_00.png",
   castle_plaque: "/assets/nyankoCastle_002_00.png",
   castle_base: "/assets/nyankoCastle_003_00.png",
   hit_a: "/assets/000_a.png",
@@ -509,6 +913,25 @@ async function initApp() {
     BASE_CATS = data.base_cats || [];
     CUSTOM_UNITS = data.custom_units || [];
     BUILTIN_UNIT = data.builtin_unit || null;
+    if (Array.isArray(data.stage_bgs) && data.stage_bgs.length > 0) STAGE_BGS = data.stage_bgs;
+    if (Array.isArray(data.cannon_types) && data.cannon_types.length > 0) CANNON_TYPES = data.cannon_types;
+    ["stageBgSelect", "battleBgSelect"].forEach(id => {
+      const sel = document.getElementById(id);
+      if (sel) {
+        sel.innerHTML = STAGE_BGS.map(b => `<option value="${b.id}">${b.name}</option>`).join("");
+        sel.value = STAGE_BGS.some(b => b.id === selectedStageBg) ? selectedStageBg : STAGE_BGS[0].id;
+      }
+    });
+    const lenSel = document.getElementById("stageLengthSelect");
+    if (lenSel) lenSel.value = String(selectedStageLength || 5200);
+    ["hostCannonSelect", "joinCannonSelect", "formationCannonSelect"].forEach(id => {
+      const sel = document.getElementById(id);
+      if (sel) {
+        sel.innerHTML = CANNON_TYPES.map(c => `<option value="${c.id}">${id === "formationCannonSelect" ? (c.short || c.name) : c.name}</option>`).join("");
+        sel.value = CANNON_TYPES.some(c => c.id === selectedCannonType) ? selectedCannonType : "normal";
+      }
+    });
+    if (selectedStageBg) loadImage(`bg_${selectedStageBg}`, `/assets/${selectedStageBg}.png`);
 
     // Preload only essential FX + starter deck sprite sheets & current deck icons (avoid flooding 779 icon requests on remote links!)
     Object.values(RIGS).forEach(r => {
@@ -546,17 +969,24 @@ async function initApp() {
       "cat_000_s", "cat_001_s", "cat_018_s", "cat_037_s", "cat_041_s",
       "cat_032_s", "cat_031_s", "cat_024_s", "cat_025_s", "cat_455_s",
     ];
-    SELECTED_DECK = [];
-    defaultKeys.forEach(k => {
-      if (BASE_CATS.some(c => c.key === k) && SELECTED_DECK.length < 10) {
-        SELECTED_DECK.push(k);
-      }
-    });
-    BASE_CATS.forEach(c => {
-      if (!SELECTED_DECK.includes(c.key) && SELECTED_DECK.length < 10) {
-        SELECTED_DECK.push(c.key);
-      }
-    });
+    const savedSlot = DECK_PRESET_SLOTS[activeDeckPresetSlot];
+    if (Array.isArray(savedSlot) && savedSlot.length > 0) {
+      SELECTED_DECK = savedSlot.slice(0, 10);
+    } else {
+      SELECTED_DECK = [];
+      defaultKeys.forEach(k => {
+        if (BASE_CATS.some(c => c.key === k) && SELECTED_DECK.length < 10) {
+          SELECTED_DECK.push(k);
+        }
+      });
+      BASE_CATS.forEach(c => {
+        if (!SELECTED_DECK.includes(c.key) && SELECTED_DECK.length < 10) {
+          SELECTED_DECK.push(c.key);
+        }
+      });
+      DECK_PRESET_SLOTS[activeDeckPresetSlot] = [...SELECTED_DECK];
+    }
+    updateDeckPresetTabsUI();
     const catByKey = new Map(BASE_CATS.map(c => [c.key, c]));
     SELECTED_DECK.forEach(k => {
       const c = catByKey.get(k);
@@ -636,7 +1066,10 @@ function changeCatLevel(val) {
 
 function formatMaxLevelLabel(item) {
   if (item.custom) return "Lv.MAX";
-  const baseLv = item.max_base_level || item.max_level || 50;
+  const maxLv = item.max_level || 50;
+  const effLv = item.effective_level || maxLv;
+  if (effLv !== maxLv) return `Lv.${effLv}`;
+  const baseLv = item.max_base_level || maxLv;
   const plusLv = item.max_plus_level || 0;
   return plusLv > 0 ? `Lv.${baseLv}+${plusLv}` : `Lv.${baseLv}`;
 }
@@ -772,15 +1205,16 @@ function getAllSelectableUnits() {
     ...BASE_CATS.map(c => {
       const brackets = c.level_brackets || null;
       const maxLv = c.max_level || 50;
+      const effLv = getEffectiveUnitLevel(c);
       const rawHits = Array.isArray(c.attack_hits) ? c.attack_hits : [];
       const scaledHits = rawHits.map(h => ({
         ...h,
-        damage: computeScaledStat(h.damage || 1, maxLv, brackets),
+        damage: computeScaledStat(h.damage || 1, effLv, brackets),
       }));
-      const scaledAp = c.max_ap || (scaledHits.length > 0
+      const scaledAp = (effLv === maxLv && c.max_ap) ? c.max_ap : (scaledHits.length > 0
         ? scaledHits.reduce((acc, h) => acc + h.damage, 0)
-        : computeScaledStat(c.ap || 100, maxLv, brackets));
-      const scaledHp = c.max_hp || computeScaledStat(c.hp || 1000, maxLv, brackets);
+        : computeScaledStat(c.ap || 100, effLv, brackets));
+      const scaledHp = (effLv === maxLv && c.max_hp) ? c.max_hp : computeScaledStat(c.hp || 1000, effLv, brackets);
       const baseItem = {
         key: c.key,
         name: c.name,
@@ -789,6 +1223,7 @@ function getAllSelectableUnits() {
         base_ap: c.ap || 100,
         hp: scaledHp,
         ap: scaledAp,
+        effective_level: effLv,
         max_level: maxLv,
         max_base_level: c.max_base_level || maxLv,
         max_plus_level: c.max_plus_level || 0,
@@ -848,41 +1283,56 @@ function getAllSelectableUnits() {
   ];
 }
 
-function getAbilityTags(item) {
+function getAbilityEntries(item) {
   const ab = item.abilities || {};
-  const tags = [];
-  tags.push(item.is_area ? "範圍攻擊" : "單體攻擊");
+  const list = [];
+  const push = (label, cutKey) => list.push({ label, rect: cutKey ? IMG015_ABILITY_CUTS[cutKey] : null });
+  push(item.is_area ? "範圍攻擊" : "單體攻擊", item.is_area ? "area" : "single");
   if (Array.isArray(item.attack_hits) && item.attack_hits.length > 1) {
-    tags.push(`${item.attack_hits.length}段連續攻擊`);
+    push(`${item.attack_hits.length}段連擊`, null);
   }
   if (ab.ld_start && ab.ld_range) {
     const r1 = Math.min(ab.ld_start, ab.ld_start + ab.ld_range);
     const r2 = Math.max(ab.ld_start, ab.ld_start + ab.ld_range);
-    tags.push(`遠方攻擊 (${r1}~${r2})`);
+    push(`遠方 (${r1}~${r2})`, "ld");
   }
-  if (ab.crit_prob > 0) tags.push(`暴擊 ${ab.crit_prob}%`);
-  if (ab.savage_blow_prob > 0) tags.push(`渾身一擊 ${ab.savage_blow_prob}%`);
-  if (ab.explosion_prob > 0) tags.push(`爆波 ${ab.explosion_prob}%`);
-  if (ab.wave_prob > 0) tags.push(`Lv.${ab.wave_lvl || 2} 波動 ${ab.wave_prob}%`);
-  if (ab.surge_prob > 0) tags.push(`Lv.${ab.surge_lvl || 1} 烈波 ${ab.surge_prob}%`);
-  if (ab.freeze_prob > 0) tags.push(`暫停 ${ab.freeze_prob}%`);
-  if (ab.slow_prob > 0) tags.push(`緩速 ${ab.slow_prob}%`);
-  if (ab.kb_prob > 0) tags.push(`擊退 ${ab.kb_prob}%`);
-  if (ab.weaken_prob > 0) tags.push(`降攻 ${ab.weaken_prob}%`);
-  if (ab.strengthen_hp_pct > 0) tags.push(`血量${ab.strengthen_hp_pct}%攻擊+${ab.strengthen_boost_pct}%`);
-  if (ab.survive_prob > 0) tags.push(`死前存活 ${ab.survive_prob}%`);
-  if (ab.insane_damage) tags.push("極度傷害 (5x)");
-  else if (ab.massive_damage) tags.push("超大傷害 (3x)");
-  if (ab.insanely_tough) tags.push("極度耐打 (1/6)");
-  else if (ab.resistant) tags.push("很耐打 (1/4)");
-  if (ab.strong || ab.strong_against) tags.push("善於攻擊");
-  if (ab.zombie_killer) tags.push("終結不死");
-  if (ab.barrier_break_prob > 0) tags.push(`破盾 ${ab.barrier_break_prob}%`);
-  if (ab.wave_immune) tags.push("波動免疫");
-  if (ab.freeze_immune) tags.push("暫停免疫");
-  if (ab.slow_immune) tags.push("緩速免疫");
-  if (ab.kb_immune) tags.push("擊退免疫");
-  return tags;
+  if (ab.crit_prob > 0) push(`暴擊 ${ab.crit_prob}%`, "crit");
+  if (ab.savage_blow_prob > 0) push(`渾身一擊 ${ab.savage_blow_prob}%`, "savage");
+  if (ab.explosion_prob > 0) push(`爆波 ${ab.explosion_prob}%`, "explosion");
+  if (ab.wave_prob > 0) push(`Lv.${ab.wave_lvl || 2} ${ab.mini_wave ? "小波動" : "波動"} ${ab.wave_prob}%`, ab.mini_wave ? "mini_wave" : "wave");
+  if (ab.surge_prob > 0) push(`Lv.${ab.surge_lvl || 1} ${ab.mini_surge ? "小烈波" : "烈波"} ${ab.surge_prob}%`, ab.mini_surge ? "mini_surge" : "surge");
+  if (ab.wave_blocker) push("波動消滅", "wave_blocker");
+  if (ab.freeze_prob > 0) push(`暫停 ${ab.freeze_prob}%`, "freeze");
+  if (ab.slow_prob > 0) push(`緩速 ${ab.slow_prob}%`, "slow");
+  if (ab.kb_prob > 0) push(`擊退 ${ab.kb_prob}%`, "kb");
+  if (ab.weaken_prob > 0) push(`降攻 ${ab.weaken_prob}%`, "weaken");
+  if (ab.strengthen_hp_pct > 0) push(`HP≤${ab.strengthen_hp_pct}% 攻+${ab.strengthen_boost_pct}%`, "strengthen");
+  if (ab.survive_prob > 0) push(`死前存活 ${ab.survive_prob}%`, "survive");
+  if (ab.insane_damage) push("極度傷害 (5x)", "massive");
+  else if (ab.massive_damage) push("超大傷害 (3x)", "massive");
+  if (ab.insanely_tough) push("極度耐打 (1/6)", "resistant");
+  else if (ab.resistant) push("很耐打 (1/4)", "resistant");
+  if (ab.strong || ab.strong_against) push("善於攻擊", "strong");
+  if (ab.base_destroyer) push("善於攻城", "base_destroyer");
+  if (ab.extra_money) push("擊倒加倍金錢", "extra_money");
+  if (ab.zombie_killer) push("終結不死", "zombie_killer");
+  if (ab.barrier_break_prob > 0) push(`破盾 ${ab.barrier_break_prob}%`, "barrier_break");
+  if (ab.shield_pierce_prob > 0) push(`破惡魔盾 ${ab.shield_pierce_prob}%`, "shield_pierce");
+  if (ab.wave_immune) push("波動免疫", "wave_immune");
+  if (ab.surge_immune) push("烈波免疫", "surge_immune");
+  if (ab.explosion_immune) push("爆波免疫", "explosion_immune");
+  if (ab.freeze_immune) push("暫停免疫", "freeze_immune");
+  if (ab.slow_immune) push("緩速免疫", "slow_immune");
+  if (ab.weaken_immune) push("降攻免疫", "weaken_immune");
+  if (ab.kb_immune) push("擊退免疫", "kb_immune");
+  if (ab.colossus_slayer) push("超生命體特效", "colossus");
+  if (ab.behemoth_slayer) push("超獸特效", "behemoth");
+  if (ab.sage_slayer) push("超賢者特效", "sage");
+  return list;
+}
+
+function getAbilityTags(item) {
+  return getAbilityEntries(item).map(e => e.label);
 }
 
 function syncDeckIfInRoom() {
@@ -938,11 +1388,38 @@ function inspectCat(item) {
       ${item.portrait ? `<div>攻擊間隔：<strong>${item.tba}F</strong></div>` : ""}
     `;
   }
+  const lvEl = document.getElementById("inspLevelTuner");
+  if (lvEl) {
+    if (item.custom) {
+      lvEl.style.display = "none";
+    } else {
+      lvEl.style.display = "flex";
+      const curLv = item.effective_level || item.max_level || 50;
+      const isMax = curLv === (item.max_level || 50);
+      lvEl.innerHTML = `
+        <span style="font-size:12px;font-weight:900;color:#ffe066;">等級：Lv.${curLv}${isMax ? " (MAX)" : ""}</span>
+        <div style="display:flex;gap:4px;flex-wrap:wrap;">
+          <button type="button" class="lv-btn muted" onclick="adjustCatLevel('${item.key}', -10)">-10</button>
+          <button type="button" class="lv-btn muted" onclick="adjustCatLevel('${item.key}', -1)">-1</button>
+          <button type="button" class="lv-btn muted" onclick="adjustCatLevel('${item.key}', 1)">+1</button>
+          <button type="button" class="lv-btn muted" onclick="adjustCatLevel('${item.key}', 10)">+10</button>
+          <button type="button" class="lv-btn" onclick="adjustCatLevel('${item.key}', 'LV30')">Lv.30</button>
+          <button type="button" class="lv-btn" onclick="adjustCatLevel('${item.key}', 'LV50')">Lv.50</button>
+          <button type="button" class="lv-btn" onclick="adjustCatLevel('${item.key}', 'MAX')">MAX</button>
+        </div>`;
+    }
+  }
   const abEl = document.getElementById("inspAbilities");
   if (abEl) {
-    abEl.innerHTML = getAbilityTags(item)
-      .map(t => `<span class="ability-tag">${t}</span>`)
+    const traitHtml = (item.target_traits || [])
+      .map(tr => IMG015_TRAIT_CUTS[tr])
+      .filter(Boolean)
+      .map(t => `<span class="ability-tag" style="padding:2px 5px;" title="目標屬性：${t.label}">${renderImg015Icon(t.rect, 18, t.label)}<span>${t.label}</span></span>`)
       .join("");
+    const abHtml = getAbilityEntries(item)
+      .map(e => `<span class="ability-tag">${e.rect ? renderImg015Icon(e.rect, 18, e.label) : ""}<span>${e.label}</span></span>`)
+      .join("");
+    abEl.innerHTML = traitHtml + abHtml;
   }
   const descEl = document.getElementById("inspDesc");
   if (descEl) {
@@ -1132,8 +1609,21 @@ function renderDeckSelector() {
       ? allItems
       : allItems.filter(x => x.rarity === selectedRarityFilter);
 
+    renderTraitAbilityFilterBar();
     if (onlyTalentedFilter) {
       filtered = filtered.filter(item => Array.isArray(item.talents) && item.talents.length > 0);
+    }
+    if (selectedTraitFilters.size > 0) {
+      filtered = filtered.filter(item => Array.isArray(item.target_traits) && Array.from(selectedTraitFilters).every(tr => item.target_traits.includes(tr)));
+    }
+    if (selectedAbilityFilters.size > 0) {
+      filtered = filtered.filter(item => {
+        const ab = item.abilities || {};
+        return Array.from(selectedAbilityFilters).every(aid => {
+          const def = ABILITY_FILTER_DEFS.find(d => d.id === aid);
+          return def ? def.test(ab) : true;
+        });
+      });
     }
 
     if (rosterSearchQuery) {
@@ -1198,6 +1688,7 @@ function renderDeckSelector() {
 
   const lbl = document.getElementById("deckCountLabel");
   if (lbl) lbl.textContent = `已選 ${SELECTED_DECK.length} / 10`;
+  saveDeckPresetSlots();
 
   refreshActiveCombos();
 
@@ -1404,6 +1895,11 @@ async function createRoom(vsAi = false) {
         vs_ai: vsAi,
         deck: deckForPlayer(playerName),
         cat_level: selectedCatLevel,
+        cat_levels: CAT_LEVEL_OVERRIDES,
+        stage_bg: selectedStageBg,
+        stage_length: selectedStageLength,
+        rich_cat: !!(document.getElementById("richCatCheckbox") && document.getElementById("richCatCheckbox").checked),
+        cannon_type: selectedCannonType,
         talent_overrides: TALENT_OVERRIDES,
         custom_units: CUSTOM_UNITS,
       }),
@@ -1437,6 +1933,8 @@ async function joinRoomDirect(code) {
         room_code: code,
         player_name: playerName,
         deck: deckForPlayer(playerName),
+        cat_levels: CAT_LEVEL_OVERRIDES,
+        cannon_type: selectedCannonType,
         talent_overrides: TALENT_OVERRIDES,
         custom_units: CUSTOM_UNITS,
       }),
@@ -1473,6 +1971,9 @@ function enterBattleRoom(roomCode, team, initialState, token = "") {
   fxCurse = [];
   fxWarp = [];
   fxShieldShatters = [];
+  fxSavageBlows = [];
+  fxZombieKills = [];
+  fxDodges = [];
   cameraShake = { timer: 0, intensity: 0, dx: 0, dy: 0 };
 
   // Position camera near our own castle initially at native 2-row 0.8897 zoom
@@ -1540,6 +2041,10 @@ function enterBattleRoom(roomCode, team, initialState, token = "") {
 
 function onReceiveRoomState(st) {
   roomState = st;
+  if (st && st.stage_bg) {
+    const bBg = document.getElementById("battleBgSelect");
+    if (bBg && bBg.value !== st.stage_bg) bBg.value = st.stage_bg;
+  }
 
   // Synchronize 60/120 FPS client-side unit visual interpolators
   const activeIds = new Set();
@@ -1632,6 +2137,14 @@ function onReceiveRoomState(st) {
             age: 0,
           });
         }
+        if (ev.is_savage && fxSavageBlows.length < 12) {
+          fxSavageBlows.push({
+            x: hitX,
+            y: targetY,
+            age: 0,
+            maxLife: 24,
+          });
+        }
         if (ev.is_crit) {
           AUDIO.playSFX("crit");
           cameraShake = { timer: 12, intensity: 6.0, dx: 0, dy: 0 };
@@ -1672,8 +2185,9 @@ function onReceiveRoomState(st) {
           endX: ev.end_x,
           castleX: ev.castle_x || ev.start_x,
           team: ev.team || 0,
+          cannonType: ev.cannon_type || "normal",
           age: 0,
-          maxLife: 30,
+          maxLife: 45,
         });
       } else if (ev.type === "wave_proc" || ev.type === "wave_attack") {
         const dir = ev.direction || (ev.end_x !== undefined && ev.start_x !== undefined ? (ev.end_x < ev.start_x ? -1 : 1) : -1);
@@ -1767,22 +2281,40 @@ function onReceiveRoomState(st) {
           age: 0,
           maxLife: 20,
         });
-      } else if (ev.type === "shield_break" || ev.type === "shield_pierce") {
+      } else if (ev.type === "shield_break" || ev.type === "shield_pierce" || ev.type === "shield_hit" || ev.type === "shield_regen") {
         fxShieldShatters.push({
           x: ev.x,
+          kind: ev.type,
+          team: ev.team || 0,
           color: "#d946ef",
           age: 0,
-          maxLife: 16,
+          maxLife: 24,
         });
-        AUDIO.playSFX("hit");
+        if (ev.type !== "shield_regen") AUDIO.playSFX("hit");
       } else if (ev.type === "barrier_break") {
         fxShieldShatters.push({
           x: ev.x,
+          kind: "barrier_break",
+          team: ev.team || 0,
           color: "#38bdf8",
           age: 0,
-          maxLife: 16,
+          maxLife: 24,
         });
         AUDIO.playSFX("hit");
+      } else if (ev.type === "zombie_kill") {
+        fxZombieKills.push({
+          x: ev.x,
+          team: ev.team || 0,
+          age: 0,
+          maxLife: 30,
+        });
+      } else if (ev.type === "dodge") {
+        fxDodges.push({
+          x: ev.x,
+          team: ev.team || 0,
+          age: 0,
+          maxLife: 22,
+        });
       } else if (ev.type === "game_over") {
         AUDIO.stopBGM();
         if (ev.winner === myTeam) AUDIO.playSFX("victory");
@@ -2221,23 +2753,28 @@ function renderBattleScene() {
   cameraX = Math.max(minCamX, Math.min(maxCamX, cameraX));
   const worldToScreenX = wx => wx * worldScale - (cameraX + cameraShake.dx);
 
-  // 1. Seamless Tiled Official Korea Stage Background (bg000.png: native 0x4b7cf8 960x640 * zoom * 9/8, aligned so grass strip sits on GROUND_Y)
-  const bg = IMAGES.bg000;
+  // 1. Seamless Tiled Official PONOS Stage Background (supports selectable bg000..bg014)
+  const bgId = (st && st.stage_bg) || selectedStageBg || "bg000";
+  const bgMeta = STAGE_BGS.find(b => b.id === bgId);
+  const bg = loadImage(`bg_${bgId}`, `/assets/${bgId}.png`);
   if (bg && bg.complete && bg.naturalWidth > 0) {
-    const bgScale = (640.0 / 510.0) * unitScale;
-    const tileW = Math.round(768 * bgScale);
-    const tileH = Math.round(510 * bgScale);
-    const bgTopY = Math.round(GROUND_Y - 408 * bgScale);
+    const srcW = Math.min(768, Math.max(64, bg.naturalWidth - 2));
+    const srcH = Math.min(510, Math.max(64, bg.naturalHeight - 2));
+    const bgScale = (640.0 / srcH) * unitScale;
+    const tileW = Math.round(srcW * bgScale);
+    const tileH = Math.round(srcH * bgScale);
+    const bgTopY = Math.round(GROUND_Y - (srcH * 0.8) * bgScale);
     if (bgTopY > 0) {
-      ctx.fillStyle = "#72c0f9";
+      ctx.fillStyle = (bgMeta && bgMeta.sky_hex) || "#72c0f9";
       ctx.fillRect(0, 0, SCREEN_W, bgTopY + 2);
     }
     const rawOff = Math.floor(cameraX * 0.7) % tileW;
     const offset = (rawOff + tileW) % tileW;
     for (let x = -offset - tileW; x < SCREEN_W + tileW; x += tileW) {
-      ctx.drawImage(bg, 1, 1, 768, 510, x, bgTopY, tileW, tileH);
+      ctx.drawImage(bg, 1, 1, srcW, srcH, x, bgTopY, tileW, tileH);
       if (bgTopY + tileH < SCREEN_H) {
-        ctx.drawImage(bg, 1, 450, 768, 55, x, bgTopY + tileH - 2, tileW, SCREEN_H - (bgTopY + tileH) + 2);
+        const stripY = Math.max(1, srcH - 60);
+        ctx.drawImage(bg, 1, stripY, srcW, Math.min(55, srcH - stripY), x, bgTopY + tileH - 2, tileW, SCREEN_H - (bgTopY + tileH) + 2);
       }
     }
   } else {
@@ -2347,61 +2884,92 @@ function renderBattleScene() {
         renderSkeletalRig(ctx, u.rig, u.anim, drawAf, sx, drawY, uScale, flipH);
       }
 
-      // Starred Alien Barrier: Shimmering spherical plasma forcefield
+      const fxScale = unitScale * 0.65;
+      const fxBodyY = GROUND_Y - 12 * battleZoom + zOff + drawWorldY * worldScale;
+      const fxHeadY = GROUND_Y - 68 * battleZoom + zOff + drawWorldY * worldScale;
+
+      // Starred Alien Barrier: Official PONOS skill_barrier skeletal aura (with fallback)
       if (!u.is_dying && u.barrier > 0) {
-        ctx.save();
-        const pulse = 0.82 + 0.18 * Math.sin(clientTick * 0.35);
-        const cy = GROUND_Y - 38 + zOff;
-        const grad = ctx.createRadialGradient(sx, cy, 4, sx, cy, 30);
-        grad.addColorStop(0, "rgba(56, 189, 248, 0.05)");
-        grad.addColorStop(0.7, `rgba(56, 189, 248, ${0.22 * pulse})`);
-        grad.addColorStop(1, `rgba(186, 230, 253, ${0.85 * pulse})`);
-        ctx.fillStyle = grad;
-        ctx.strokeStyle = `rgba(186, 230, 253, ${0.9 * pulse})`;
-        ctx.lineWidth = 2.5;
-        ctx.beginPath();
-        ctx.arc(sx, cy, 28, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.stroke();
-        ctx.restore();
-      }
-
-      // Authentic Aku Shield: Official PONOS Aku Crest (img002_tw cut 54: 337, 532, 60, 67)
-      if (!u.is_dying && u.shield > 0) {
-        ctx.save();
-        const shX = u.team === TEAM_CAT ? sx + 12 : sx - 34;
-        if (IMAGES.img002 && IMAGES.img002.complete) {
-          const pulse = 0.85 + 0.15 * Math.sin(clientTick * 0.25);
-          ctx.globalAlpha = 0.95 * pulse;
-          drawSubImage(ctx, IMAGES.img002, 337, 532, 60, 67, shX, GROUND_Y - 62 + zOff, 36, 40);
+        if (RIGS["fx_skill_barrier"]) {
+          renderSkeletalRig(ctx, "fx_skill_barrier", "during", clientTick, sx, fxBodyY, fxScale, flipH);
         } else {
-          ctx.fillStyle = "rgba(217, 70, 239, 0.6)";
-          ctx.fillRect(shX, GROUND_Y - 50 + zOff, 20, 30);
+          ctx.save();
+          const pulse = 0.82 + 0.18 * Math.sin(clientTick * 0.35);
+          const cy = GROUND_Y - 38 + zOff;
+          const grad = ctx.createRadialGradient(sx, cy, 4, sx, cy, 30);
+          grad.addColorStop(0, "rgba(56, 189, 248, 0.05)");
+          grad.addColorStop(0.7, `rgba(56, 189, 248, ${0.22 * pulse})`);
+          grad.addColorStop(1, `rgba(186, 230, 253, ${0.85 * pulse})`);
+          ctx.fillStyle = grad;
+          ctx.strokeStyle = `rgba(186, 230, 253, ${0.9 * pulse})`;
+          ctx.lineWidth = 2.5;
+          ctx.beginPath();
+          ctx.arc(sx, cy, 28, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+          ctx.restore();
         }
-        ctx.restore();
       }
 
-      // Curse status
+      // Authentic Aku Shield: Official PONOS skill_demonshield skeletal rig (with crest fallback)
+      if (!u.is_dying && u.shield > 0) {
+        if (RIGS["fx_skill_demonshield"]) {
+          renderSkeletalRig(ctx, "fx_skill_demonshield", "idle", clientTick, sx, fxBodyY, fxScale, flipH);
+        } else {
+          ctx.save();
+          const shX = u.team === TEAM_CAT ? sx + 12 : sx - 34;
+          if (IMAGES.img002 && IMAGES.img002.complete) {
+            const pulse = 0.85 + 0.15 * Math.sin(clientTick * 0.25);
+            ctx.globalAlpha = 0.95 * pulse;
+            drawSubImage(ctx, IMAGES.img002, 337, 532, 60, 67, shX, GROUND_Y - 62 + zOff, 36, 40);
+          }
+          ctx.restore();
+        }
+      }
+
+      // Curse status (Official skill_curse rig above unit)
       if (!u.is_dying && u.curse > 0) {
-        ctx.save();
-        ctx.fillStyle = "rgba(126, 34, 206, 0.9)";
-        ctx.beginPath();
-        ctx.arc(sx, GROUND_Y - 68 + zOff, 6, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.fillStyle = "#fff";
-        ctx.beginPath();
-        ctx.arc(sx - 2, GROUND_Y - 69 + zOff, 1.2, 0, Math.PI * 2);
-        ctx.arc(sx + 2, GROUND_Y - 69 + zOff, 1.2, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.restore();
+        if (RIGS["fx_skill_curse"]) {
+          renderSkeletalRig(ctx, "fx_skill_curse", "play", clientTick % 30, sx, fxHeadY, unitScale * 0.55, false);
+        } else {
+          ctx.save();
+          ctx.fillStyle = "rgba(126, 34, 206, 0.9)";
+          ctx.beginPath();
+          ctx.arc(sx, GROUND_Y - 68 + zOff, 6, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+        }
       }
 
-      // Authentic Freeze Bind & Slow Status Icons (bg00.imgcut cuts 17, 18, 13)
-      if (!u.is_dying && u.frz > 0 && IMAGES.bg000 && IMAGES.bg000.complete) {
-        const fCut = Math.floor(clientTick / 4) % 2 === 0 ? [933, 248, 60, 60] : [871, 248, 60, 60];
-        drawSubImage(ctx, IMAGES.bg000, fCut[0], fCut[1], fCut[2], fCut[3], sx - 36, GROUND_Y - 68 + zOff, 72, 72);
-      } else if (!u.is_dying && u.slw > 0 && IMAGES.bg000 && IMAGES.bg000.complete) {
-        drawSubImage(ctx, IMAGES.bg000, 772, 248, 45, 50, sx - 22, GROUND_Y - 76 + zOff, 45, 50);
+      // Strengthen active aura (Official skill_up rig)
+      if (!u.is_dying && u.str_on && RIGS["fx_skill_up"]) {
+        renderSkeletalRig(ctx, "fx_skill_up", "play", clientTick % 30, sx, fxHeadY, unitScale * 0.55, false);
+      }
+
+      // Weaken status (Official skill_down rig)
+      if (!u.is_dying && u.wkn > 0 && RIGS["fx_skill_down"]) {
+        renderSkeletalRig(ctx, "fx_skill_down", "play", clientTick % 30, sx, fxHeadY - 8 * battleZoom, unitScale * 0.55, false);
+      }
+
+      // Dodge active shimmer (Official skill_attack_invalid rig)
+      if (!u.is_dying && u.ddg > 0 && RIGS["fx_skill_dodge"]) {
+        renderSkeletalRig(ctx, "fx_skill_dodge", "play", clientTick % 20, sx, fxBodyY, fxScale, flipH);
+      }
+
+      // Freeze & Slow Status (Official skill_stop & skill_slow skeletal rigs with bg000 fallback)
+      if (!u.is_dying && u.frz > 0) {
+        if (RIGS["fx_skill_stop"]) {
+          renderSkeletalRig(ctx, "fx_skill_stop", "play", clientTick % 30, sx, fxBodyY, fxScale, false);
+        } else if (IMAGES.bg000 && IMAGES.bg000.complete) {
+          const fCut = Math.floor(clientTick / 4) % 2 === 0 ? [933, 248, 60, 60] : [871, 248, 60, 60];
+          drawSubImage(ctx, IMAGES.bg000, fCut[0], fCut[1], fCut[2], fCut[3], sx - 36, GROUND_Y - 68 + zOff, 72, 72);
+        }
+      } else if (!u.is_dying && u.slw > 0) {
+        if (RIGS["fx_skill_slow"]) {
+          renderSkeletalRig(ctx, "fx_skill_slow", "play", clientTick % 30, sx, fxHeadY, unitScale * 0.55, false);
+        } else if (IMAGES.bg000 && IMAGES.bg000.complete) {
+          drawSubImage(ctx, IMAGES.bg000, 772, 248, 45, 50, sx - 22, GROUND_Y - 76 + zOff, 45, 50);
+        }
       }
     });
   }
@@ -2554,6 +3122,18 @@ function advanceClientFX30Fps() {
     fxShieldShatters[i].age++;
     if (fxShieldShatters[i].age >= fxShieldShatters[i].maxLife) fxShieldShatters.splice(i, 1);
   }
+  for (let i = fxSavageBlows.length - 1; i >= 0; i--) {
+    fxSavageBlows[i].age++;
+    if (fxSavageBlows[i].age >= fxSavageBlows[i].maxLife) fxSavageBlows.splice(i, 1);
+  }
+  for (let i = fxZombieKills.length - 1; i >= 0; i--) {
+    fxZombieKills[i].age++;
+    if (fxZombieKills[i].age >= fxZombieKills[i].maxLife) fxZombieKills.splice(i, 1);
+  }
+  for (let i = fxDodges.length - 1; i >= 0; i--) {
+    fxDodges[i].age++;
+    if (fxDodges[i].age >= fxDodges[i].maxLife) fxDodges.splice(i, 1);
+  }
   if (cameraShake.timer > 0) {
     cameraShake.timer--;
     const decay = cameraShake.timer / 20.0;
@@ -2611,7 +3191,7 @@ function renderCombatFX(ctx, worldToScreenX, worldScale = BATTLE_WORLD_SCALE, un
     }
   }
 
-  // 2. Cat Cannon Laser Beam, Ground Splash & Official 15-Segment Shockwave Pillars (nyankoCastle_001_00_00)
+  // 2. Official PONOS Cat Cannon & All 7 Ototo Foundation Skeletal Rigs (nyankoCastle_001_00..07)
   const pillarCuts = [
     [78, 156, 74, 41, 74, 41],
     [1, 1, 74, 111, 74, 111],
@@ -2622,18 +3202,102 @@ function renderCombatFX(ctx, worldToScreenX, worldScale = BATTLE_WORLD_SCALE, un
   const hasOfficialCannonRig = !!RIGS["fx_cannon_pillar"];
   for (let i = fxCannonBeams.length - 1; i >= 0; i--) {
     const cb = fxCannonBeams[i];
+    const ctype = cb.cannonType || "normal";
     const sSx = worldToScreenX(cb.startX);
     const cSx = worldToScreenX(cb.castleX);
     const isLeft = cb.team === TEAM_ENEMY;
     const cs = unitScale * CASTLE_NATIVE_SCALE;
     const cw = Math.round(128 * cs);
     const castleCenterX = isLeft ? (cSx - cw * 0.36) : (cSx + cw * 0.36);
-
-    // Exact barrel mouth in nyankoCastle_000_00.png (128x256): x=26 (-38 from center), y=128 from bottom
     const muzzleX = isLeft ? (castleCenterX + 38 * cs) : (castleCenterX - 38 * cs);
     const muzzleY = GROUND_Y - 128 * cs;
 
-    if (cb.age <= 14 && IMAGES.castle_beam && IMAGES.castle_beam.complete) {
+    // 2a. Thunderbolt Cannon (Official nyankoCastle_001_03_00 sky lightning + 03_01 ground shockwave)
+    if (ctype === "thunderbolt") {
+      if (cb.age <= 30 && RIGS["fx_cannon_thunder"]) {
+        renderSkeletalRig(ctx, "fx_cannon_thunder", "play", cb.age, sSx, GROUND_Y + 4 * zScale, unitScale * 0.65, isLeft);
+      }
+      if (cb.age >= 3 && cb.age <= 25 && RIGS["fx_cannon_thunder_hit"]) {
+        renderSkeletalRig(ctx, "fx_cannon_thunder_hit", "play", cb.age - 3, sSx, GROUND_Y + 4 * zScale, unitScale * 0.65, isLeft);
+      }
+      continue;
+    }
+
+    // 2b. Iron Wall Cannon (Official nyankoCastle_001_02_00 portal shield drop at endX)
+    if (ctype === "iron_wall") {
+      const eSx = worldToScreenX(cb.endX);
+      if (cb.age <= 20 && RIGS["fx_cannon_iron"]) {
+        renderSkeletalRig(ctx, "fx_cannon_iron", "play", cb.age, eSx, GROUND_Y - 30 * zScale, unitScale * 1.4, isLeft);
+      }
+      continue;
+    }
+
+    // 2c. Waterblast Cannon (Official nyankoCastle_001_04_00 sky column + sweeping 04_01 geysers)
+    if (ctype === "waterblast") {
+      if (cb.age <= 26 && RIGS["fx_cannon_water"]) {
+        renderSkeletalRig(ctx, "fx_cannon_water", "play", cb.age, sSx, GROUND_Y + 6 * zScale, unitScale * 0.55, isLeft);
+      }
+      const distW = Math.abs(cb.endX - cb.startX);
+      const dirW = cb.endX < cb.startX ? -1 : 1;
+      const cntW = Math.max(1, Math.min(12, Math.round(distW / 120.0) + 1));
+      for (let p = 0; p < cntW; p++) {
+        const trig = 2 + Math.floor((p / Math.max(1, cntW - 1)) * 12);
+        const lAge = cb.age - trig;
+        if (lAge >= 0 && lAge < 30 && RIGS["fx_cannon_water_wave"]) {
+          const frac = cntW === 1 ? 0 : p / (cntW - 1);
+          const psx = worldToScreenX(cb.startX + dirW * distW * frac);
+          if (psx >= -160 && psx <= SCREEN_W + 160) {
+            renderSkeletalRig(ctx, "fx_cannon_water_wave", "play", lAge, psx, GROUND_Y + 8 * zScale, unitScale * 0.95, isLeft);
+          }
+        }
+      }
+      continue;
+    }
+
+    // 2d. Breakerblast Cannon (Official nyankoCastle_001_06_00 fireball + 06_01 sweeping fiery blasts)
+    if (ctype === "breakerblast") {
+      if (cb.age <= 32 && RIGS["fx_cannon_breaker"]) {
+        renderSkeletalRig(ctx, "fx_cannon_breaker", "play", cb.age, muzzleX, muzzleY, unitScale * 0.8, isLeft);
+      }
+      const distB = Math.abs(cb.endX - cb.startX);
+      const dirB = cb.endX < cb.startX ? -1 : 1;
+      const cntB = Math.max(1, Math.min(8, Math.round(distB / 180.0) + 1));
+      for (let p = 0; p < cntB; p++) {
+        const trig = 2 + Math.floor((p / Math.max(1, cntB - 1)) * 12);
+        const lAge = cb.age - trig;
+        if (lAge >= 0 && lAge < 42 && RIGS["fx_cannon_breaker_blast"]) {
+          const frac = cntB === 1 ? 0 : p / (cntB - 1);
+          const psx = worldToScreenX(cb.startX + dirB * distB * frac);
+          if (psx >= -200 && psx <= SCREEN_W + 200) {
+            renderSkeletalRig(ctx, "fx_cannon_breaker_blast", "play", lAge, psx, GROUND_Y + 6 * zScale, unitScale * 0.85, isLeft);
+          }
+        }
+      }
+      continue;
+    }
+
+    // 2e. Curseblast Cannon (Official nyankoCastle_001_07_00 ghostly wisp sweep)
+    if (ctype === "curseblast") {
+      const distC = Math.abs(cb.endX - cb.startX);
+      const dirC = cb.endX < cb.startX ? -1 : 1;
+      const cntC = Math.max(1, Math.min(10, Math.round(distC / 145.0) + 1));
+      for (let p = 0; p < cntC; p++) {
+        const trig = Math.floor((p / Math.max(1, cntC - 1)) * 14);
+        const lAge = cb.age - trig;
+        if (lAge >= 0 && lAge < 45 && RIGS["fx_cannon_curse"]) {
+          const frac = cntC === 1 ? 0 : p / (cntC - 1);
+          const psx = worldToScreenX(cb.startX + dirC * distC * frac);
+          if (psx >= -180 && psx <= SCREEN_W + 180) {
+            renderSkeletalRig(ctx, "fx_cannon_curse", "play", lAge, psx, GROUND_Y + 6 * zScale, unitScale * 0.72, isLeft);
+          }
+        }
+      }
+      continue;
+    }
+
+    // 2f. Slow Beam & Normal Cat Cannon: Diagonal Beam + Muzzle Orb + Ground Splash + Sweep
+    const isSlow = ctype === "slow" && IMAGES.cannon_slow && IMAGES.cannon_slow.complete;
+    if (cb.age <= 14 && ((IMAGES.castle_beam && IMAGES.castle_beam.complete) || isSlow)) {
       const hitY = GROUND_Y - 6 * zScale;
       const dx = sSx - muzzleX;
       const dy = hitY - muzzleY;
@@ -2641,37 +3305,50 @@ function renderCombatFX(ctx, worldToScreenX, worldScale = BATTLE_WORLD_SCALE, un
       const beamAngle = Math.atan2(dy, dx);
       const beamFade = cb.age > 9 ? Math.max(0.0, 1.0 - (cb.age - 9) / 5.0) : 1.0;
 
-      // Diagonal pink-white laser beam from exact barrel mouth to ground impact point (startX)
       if (cb.age >= 1) {
         const beamGrow = Math.min(1.0, cb.age / 2.0);
-        const beamH = (16 + Math.sin(cb.age * 1.4) * 3) * cs;
+        const beamH = (isSlow ? 26 : 16 + Math.sin(cb.age * 1.4) * 3) * cs;
         ctx.save();
         ctx.globalAlpha = beamFade;
         ctx.translate(muzzleX, muzzleY);
         ctx.rotate(beamAngle);
-        ctx.drawImage(IMAGES.castle_beam, 145, 249, 110, 6, 0, -beamH * 0.5, beamLen * beamGrow, beamH);
+        if (isSlow) {
+          ctx.drawImage(IMAGES.cannon_slow, 105, 1, 148, 39, 0, -beamH * 0.5, beamLen * beamGrow, beamH);
+        } else {
+          ctx.drawImage(IMAGES.castle_beam, 145, 249, 110, 6, 0, -beamH * 0.5, beamLen * beamGrow, beamH);
+        }
         ctx.restore();
 
-        // Official ground impact splash (cuts 5 & 6: 77,1,53,20 / 132,1,53,20)
-        const spX = cb.age % 4 < 2 ? 77 : 132;
-        const spW = 68 * cs;
-        const spH = 26 * cs;
         ctx.save();
         ctx.globalAlpha = beamFade;
-        drawSubImage(ctx, IMAGES.castle_beam, spX, 1, 53, 20, sSx - spW * 0.5, GROUND_Y - spH + 4 * zScale, spW, spH, isLeft);
+        if (isSlow) {
+          const spW = 102 * cs;
+          const spH = 46 * cs;
+          const slowCuts = [[105, 49], [1, 1], [1, 49]];
+          const sc = slowCuts[Math.floor(cb.age / 2) % 3];
+          drawSubImage(ctx, IMAGES.cannon_slow, sc[0], sc[1], 102, 46, sSx - spW * 0.5, GROUND_Y - spH + 6 * zScale, spW, spH, isLeft);
+        } else {
+          const spX = cb.age % 4 < 2 ? 77 : 132;
+          const spW = 68 * cs;
+          const spH = 26 * cs;
+          drawSubImage(ctx, IMAGES.castle_beam, spX, 1, 53, 20, sSx - spW * 0.5, GROUND_Y - spH + 4 * zScale, spW, spH, isLeft);
+        }
         ctx.restore();
       }
 
-      // Official muzzle energy orb (cut 7: 154,157,84,84) centered precisely inside the barrel mouth
       const pulse = cb.age < 3 ? (0.55 + cb.age * 0.2) : (1.0 + Math.sin(cb.age * 1.5) * 0.12);
-      const mHalf = 38 * cs * pulse;
       ctx.save();
       ctx.globalAlpha = beamFade;
-      drawSubImage(ctx, IMAGES.castle_beam, 154, 157, 84, 84, muzzleX - mHalf, muzzleY - mHalf, mHalf * 2, mHalf * 2);
+      if (isSlow) {
+        const mHalf = 22 * cs * pulse;
+        drawSubImage(ctx, IMAGES.cannon_slow, 209, 66, 27, 28, muzzleX - mHalf, muzzleY - mHalf, mHalf * 2, mHalf * 2);
+      } else {
+        const mHalf = 38 * cs * pulse;
+        drawSubImage(ctx, IMAGES.castle_beam, 154, 157, 84, 84, muzzleX - mHalf, muzzleY - mHalf, mHalf * 2, mHalf * 2);
+      }
       ctx.restore();
     }
 
-    // Native 0x4c5e0c: up to 15 sequential shockwave pillars sweeping across cannon_range over 14 frames
     const dist = Math.abs(cb.endX - cb.startX);
     const dir = cb.endX < cb.startX ? -1 : 1;
     const count = Math.max(1, Math.min(15, Math.round(dist / 100.0) + 1));
@@ -2683,7 +3360,16 @@ function renderCombatFX(ctx, worldToScreenX, worldScale = BATTLE_WORLD_SCALE, un
         const frac = count === 1 ? 0 : p / (count - 1);
         const psx = worldToScreenX(cb.startX + dir * dist * frac);
         if (psx < -160 || psx > SCREEN_W + 160) continue;
-        if (hasOfficialCannonRig) {
+        if (isSlow) {
+          const spW = 90 * zScale;
+          const spH = 42 * zScale;
+          const slowCuts = [[105, 49], [1, 1], [1, 49]];
+          const sc = slowCuts[Math.floor(lAge / 3) % 3];
+          ctx.save();
+          ctx.globalAlpha = Math.max(0.1, 1.0 - lAge / 10.0);
+          drawSubImage(ctx, IMAGES.cannon_slow, sc[0], sc[1], 102, 46, psx - spW * 0.5, GROUND_Y - spH + 4 * zScale, spW, spH, isLeft);
+          ctx.restore();
+        } else if (hasOfficialCannonRig) {
           renderSkeletalRig(ctx, "fx_cannon_pillar", "play", lAge, psx, GROUND_Y + 6 * zScale, pillarScale, isLeft);
         } else if (IMAGES.castle_beam && IMAGES.castle_beam.complete) {
           const cIdx = Math.min(pillarCuts.length - 1, Math.floor(lAge / 2));
@@ -2844,81 +3530,88 @@ function renderCombatFX(ctx, worldToScreenX, worldScale = BATTLE_WORLD_SCALE, un
     ctx.restore();
   }
 
-  // 8. Toxic Splash Drops
+  // 8. Toxic Splash (Official PONOS skill_percentage_attack skeletal rig)
   for (let i = fxToxic.length - 1; i >= 0; i--) {
     const tx = fxToxic[i];
     const sx = worldToScreenX(tx.x);
-    const prog = tx.age / tx.maxLife;
-    ctx.save();
-    ctx.globalAlpha = Math.max(0, 1 - prog);
-    ctx.fillStyle = "#a855f7";
-    for (let k = 0; k < 6; k++) {
-      const px = sx + Math.sin(k * 1.5 + tx.age * 0.2) * (15 + k * 3);
-      const py = GROUND_Y - 30 - tx.age * 2 + Math.cos(k) * 10;
-      ctx.beginPath();
-      ctx.arc(px, py, Math.max(2, 5 * (1 - prog)), 0, Math.PI * 2);
-      ctx.fill();
+    if (sx < -220 || sx > SCREEN_W + 220) continue;
+    if (RIGS["fx_skill_toxic"]) {
+      renderSkeletalRig(ctx, "fx_skill_toxic", "play", tx.age, sx, GROUND_Y - 12 * zScale, unitScale * 0.72, false);
     }
-    ctx.restore();
   }
 
-  // 9. Curse Swirl
+  // 9. Curse Proc Burst (Official PONOS skill_curse skeletal rig)
   for (let i = fxCurse.length - 1; i >= 0; i--) {
     const cx = fxCurse[i];
     const sx = worldToScreenX(cx.x);
-    const prog = cx.age / cx.maxLife;
-    ctx.save();
-    ctx.globalAlpha = Math.max(0, 0.8 * (1 - prog));
-    ctx.fillStyle = "#7e22ce";
-    for (let k = 0; k < 5; k++) {
-      const ang = cx.age * 0.2 + k * (Math.PI * 2 / 5);
-      const px = sx + Math.cos(ang) * (18 + k * 2);
-      const py = GROUND_Y - 40 - cx.age * 1.5 + Math.sin(ang) * 8;
-      ctx.beginPath();
-      ctx.arc(px, py, 4, 0, Math.PI * 2);
-      ctx.fill();
+    if (sx < -200 || sx > SCREEN_W + 200) continue;
+    if (RIGS["fx_skill_curse"]) {
+      renderSkeletalRig(ctx, "fx_skill_curse", "play", cx.age, sx, GROUND_Y - 36 * zScale, unitScale * 0.7, false);
     }
-    ctx.restore();
   }
 
-  // 10. Starred Alien Warp Vortex
+  // 10. Starred Alien Warp Vortex (Official PONOS skill_warp skeletal rig)
   for (let i = fxWarp.length - 1; i >= 0; i--) {
     const wx = fxWarp[i];
     const sx = worldToScreenX(wx.x);
-    const prog = wx.age / wx.maxLife;
-    const sc = wx.isExit ? 1 - prog : prog;
-    const r = Math.max(6, 40 * sc);
-    ctx.save();
-    ctx.globalAlpha = Math.max(0, 1 - prog);
-    ctx.strokeStyle = "#c084fc";
-    ctx.lineWidth = 4;
-    ctx.beginPath();
-    ctx.ellipse(sx, GROUND_Y - 35, r, r * 0.6, wx.age * 0.2, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.strokeStyle = "#38bdf8";
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.ellipse(sx, GROUND_Y - 35, Math.max(2, r - 8), Math.max(2, (r - 8) * 0.6), -wx.age * 0.3, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.restore();
+    if (sx < -220 || sx > SCREEN_W + 220) continue;
+    if (RIGS["fx_skill_warp"]) {
+      renderSkeletalRig(ctx, "fx_skill_warp", wx.isExit ? "exit" : "enter", wx.age, sx, GROUND_Y - 16 * zScale, unitScale * 0.72, false);
+    }
   }
 
-  // 11. Aku Shield & Alien Barrier Shatter
+  // 11. Aku Shield & Alien Barrier Shatters / Hits / Revive (Official PONOS skill_barrier / skill_demonshield rigs)
   for (let i = fxShieldShatters.length - 1; i >= 0; i--) {
     const ss = fxShieldShatters[i];
     const sx = worldToScreenX(ss.x);
-    const prog = ss.age / ss.maxLife;
-    ctx.save();
-    ctx.globalAlpha = Math.max(0, 1 - prog);
-    ctx.fillStyle = ss.color || "#d946ef";
-    for (let k = 0; k < 8; k++) {
-      const ang = k * (Math.PI * 2 / 8);
-      const dist = ss.age * 5;
-      const px = sx + Math.cos(ang) * dist;
-      const py = GROUND_Y - 40 + Math.sin(ang) * dist + 0.2 * (ss.age * ss.age);
-      ctx.fillRect(px - 3, py - 3, 6, 6);
+    if (sx < -220 || sx > SCREEN_W + 220) continue;
+    const isBarrier = ss.kind === "barrier_break";
+    const rigCode = isBarrier ? "fx_skill_barrier" : "fx_skill_demonshield";
+    let animKey = "break";
+    if (isBarrier) {
+      animKey = ss.kind === "barrier_break" ? "break" : "destroy";
+    } else if (ss.kind === "shield_hit") {
+      animKey = "hit";
+    } else if (ss.kind === "shield_regen") {
+      animKey = "revive";
+    } else if (ss.kind === "shield_break") {
+      animKey = "destroy";
+    } else {
+      animKey = "break";
     }
-    ctx.restore();
+    if (RIGS[rigCode]) {
+      renderSkeletalRig(ctx, rigCode, animKey, ss.age, sx, GROUND_Y - 12 * zScale, unitScale * 0.7, ss.team === TEAM_ENEMY);
+    }
+  }
+
+  // 12. Savage Blow Burst (Official PONOS skill_strong_attack skeletal rig)
+  for (let i = fxSavageBlows.length - 1; i >= 0; i--) {
+    const sb = fxSavageBlows[i];
+    const sx = worldToScreenX(sb.x);
+    if (sx < -240 || sx > SCREEN_W + 240) continue;
+    if (RIGS["fx_skill_savage"]) {
+      renderSkeletalRig(ctx, "fx_skill_savage", "play", sb.age, sx, sb.y || (GROUND_Y - 24 * zScale), unitScale * 0.75, false);
+    }
+  }
+
+  // 13. Zombie Killer Seal Flash (Official PONOS skill_zombie_strong skeletal rig)
+  for (let i = fxZombieKills.length - 1; i >= 0; i--) {
+    const zk = fxZombieKills[i];
+    const sx = worldToScreenX(zk.x);
+    if (sx < -240 || sx > SCREEN_W + 240) continue;
+    if (RIGS["fx_skill_zk"]) {
+      renderSkeletalRig(ctx, "fx_skill_zk", "play", zk.age, sx, GROUND_Y - 20 * zScale, unitScale * 0.72, zk.team === TEAM_ENEMY);
+    }
+  }
+
+  // 14. Trait Dodge / Attack Invalid Guard (Official PONOS skill_attack_invalid skeletal rig)
+  for (let i = fxDodges.length - 1; i >= 0; i--) {
+    const dg = fxDodges[i];
+    const sx = worldToScreenX(dg.x);
+    if (sx < -220 || sx > SCREEN_W + 220) continue;
+    if (RIGS["fx_skill_dodge"]) {
+      renderSkeletalRig(ctx, "fx_skill_dodge", "play", dg.age, sx, GROUND_Y - 16 * zScale, unitScale * 0.68, dg.team === TEAM_ENEMY);
+    }
   }
 }
 
@@ -3199,8 +3892,47 @@ function renderDeployBar(ctx, myHud) {
     }
   }
 
-  // 3. Right: Official Cat Cannon Button (1096, 586, 168, 112)
+  // 3. Right: Ototo Cat Cannon Type Badge + Official Cat Cannon Button (1096, 586, 168, 112)
   const cReady = myHud.cannon_charge >= myHud.cannon_max;
+  const cRatioBadge = Math.max(0, Math.min(1, myHud.cannon_charge / Math.max(1, myHud.cannon_max)));
+  const cTypeId = String(myHud.cannon_type || "normal");
+  const cMeta = CANNON_TYPES.find(c => c.id === cTypeId) || CANNON_TYPES[0];
+  const cannonPalette = {
+    normal: { accent: "#fbbf24", glow: "rgba(251, 191, 36, 0.28)" },
+    slow: { accent: "#38bdf8", glow: "rgba(56, 189, 248, 0.30)" },
+    iron_wall: { accent: "#94a3b8", glow: "rgba(148, 163, 184, 0.32)" },
+    thunderbolt: { accent: "#facc15", glow: "rgba(250, 204, 21, 0.32)" },
+    waterblast: { accent: "#22d3ee", glow: "rgba(34, 211, 238, 0.32)" },
+    breakerblast: { accent: "#fb923c", glow: "rgba(251, 146, 60, 0.32)" },
+    curseblast: { accent: "#c084fc", glow: "rgba(192, 132, 252, 0.32)" },
+  }[cTypeId] || { accent: "#fbbf24", glow: "rgba(251, 191, 36, 0.28)" };
+
+  ctx.save();
+  const bx = 1084, by = 546, bw = 182, bh = 32;
+  ctx.fillStyle = "rgba(12, 16, 28, 0.88)";
+  ctx.fillRect(bx, by, bw, bh);
+  ctx.fillStyle = cannonPalette.glow;
+  ctx.fillRect(bx + 2, by + 2, Math.round((bw - 4) * cRatioBadge), bh - 4);
+  ctx.strokeStyle = cReady ? cannonPalette.accent : "rgba(251, 191, 36, 0.55)";
+  ctx.lineWidth = cReady ? 2 : 1.5;
+  ctx.strokeRect(bx, by, bw, bh);
+  // Emblem circle + Ototo cannon short name + charge status
+  ctx.fillStyle = cannonPalette.accent;
+  ctx.beginPath();
+  ctx.arc(bx + 15, by + bh * 0.5, 6, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = "#111";
+  ctx.lineWidth = 1.2;
+  ctx.stroke();
+  ctx.font = "900 13px Microsoft JhengHei, sans-serif";
+  ctx.fillStyle = "#fff";
+  ctx.textAlign = "left";
+  ctx.fillText(cMeta ? cMeta.short : "普通砲", bx + 27, by + 21);
+  ctx.font = "800 12px Microsoft JhengHei, sans-serif";
+  ctx.textAlign = "right";
+  ctx.fillStyle = cReady ? cannonPalette.accent : "#cbd5e1";
+  ctx.fillText(cReady ? "READY!" : `${Math.floor(cRatioBadge * 100)}%`, bx + bw - 8, by + 21);
+  ctx.restore();
   if (im2 && im2.complete) {
     if (cReady) {
       drawSubImage(ctx, im2, blinkPhase ? 197 : 1, 124, 194, 130, 1096, 586, 168, 112);
@@ -3215,6 +3947,13 @@ function renderDeployBar(ctx, myHud) {
       }
     }
   }
+}
+
+function team0CastleX(st, stageLen) {
+  return (st.teams && st.teams["0"] && st.teams["0"].castle_x) || (stageLen - 700);
+}
+function team1CastleX(st, stageLen) {
+  return (st.teams && st.teams["1"] && st.teams["1"].castle_x) || 700;
 }
 
 function renderTopHud(ctx, st) {
@@ -3246,6 +3985,47 @@ function renderTopHud(ctx, st) {
   ctx.textAlign = "left";
   ctx.fillText(pillTxt, 94, 39);
 
+  // 4. Top-Center Battlefield Frontline Minimap (x: 495..785, y: 18..46)
+  const stageLen = st.length || 5200;
+  const mmX = 495, mmY = 18, mmW = 290, mmH = 28;
+  ctx.save();
+  ctx.fillStyle = "rgba(10, 14, 24, 0.78)";
+  ctx.fillRect(mmX, mmY, mmW, mmH);
+  ctx.strokeStyle = "rgba(251, 191, 36, 0.65)";
+  ctx.lineWidth = 1.5;
+  ctx.strokeRect(mmX, mmY, mmW, mmH);
+  // Ground line
+  ctx.fillStyle = "rgba(126, 200, 80, 0.45)";
+  ctx.fillRect(mmX + 2, mmY + mmH - 6, mmW - 4, 3);
+  // Left & Right Castles
+  const cLeftX = mmX + (((team1CastleX(st, stageLen)) / stageLen) * mmW);
+  const cRightX = mmX + (((team0CastleX(st, stageLen)) / stageLen) * mmW);
+  ctx.fillStyle = "#fb7185";
+  ctx.fillRect(cLeftX - 3, mmY + 7, 6, 15);
+  ctx.fillStyle = "#38bdf8";
+  ctx.fillRect(cRightX - 3, mmY + 7, 6, 15);
+  // Active Units on Battlefield
+  if (Array.isArray(st.units)) {
+    st.units.forEach(u => {
+      const ux = mmX + Math.max(0, Math.min(1, u.x / stageLen)) * mmW;
+      ctx.fillStyle = u.team === TEAM_CAT ? "#38bdf8" : "#fb7185";
+      ctx.fillRect(ux - 1.5, mmY + mmH - 13, 3, 7);
+    });
+  }
+  // Camera Viewport Frame
+  const worldScale = BATTLE_WORLD_SCALE * battleZoom;
+  const stagePx = stageLen * worldScale;
+  if (stagePx > 0) {
+    const viewStartFrac = Math.max(0, Math.min(1, cameraX / stagePx));
+    const viewWidthFrac = Math.min(1, SCREEN_W / stagePx);
+    const vx = mmX + viewStartFrac * mmW;
+    const vw = Math.max(12, Math.min(mmW - (vx - mmX), viewWidthFrac * mmW));
+    ctx.strokeStyle = "#fde047";
+    ctx.lineWidth = 1.8;
+    ctx.strokeRect(vx, mmY + 2, vw, mmH - 4);
+  }
+  ctx.restore();
+
   // Waiting / Victory Banner Overlay on Canvas
   if (st.status === "WAITING") {
     ctx.fillStyle = "rgba(10, 14, 24, 0.72)";
@@ -3261,18 +4041,116 @@ function renderTopHud(ctx, st) {
     ctx.fillStyle = "#fff";
     ctx.fillText("請讓朋友打開此網頁並輸入上方 4 位數房號即可立即開戰！", SCREEN_W / 2, 255);
   } else if (st.game_over) {
-    ctx.fillStyle = "rgba(10, 14, 24, 0.78)";
-    ctx.fillRect(SCREEN_W / 2 - 240, 170, 480, 120);
+    const px = SCREEN_W / 2 - 290;
+    const py = 96;
+    const pw = 580;
+    const ph = 324;
+    ctx.save();
+    ctx.fillStyle = "rgba(10, 14, 26, 0.88)";
+    ctx.fillRect(px, py, pw, ph);
     ctx.strokeStyle = "#ffcc33";
     ctx.lineWidth = 3;
-    ctx.strokeRect(SCREEN_W / 2 - 240, 170, 480, 120);
+    ctx.strokeRect(px, py, pw, ph);
+    ctx.strokeStyle = "rgba(255, 204, 51, 0.35)";
+    ctx.lineWidth = 1;
+    ctx.strokeRect(px + 6, py + 6, pw - 12, ph - 12);
+
+    const isWin = st.winner === myTeam;
+    const totalSec = Math.max(0, Math.floor((st.frame || 0) / 30));
+    const mmStr = String(Math.floor(totalSec / 60)).padStart(2, "0");
+    const ssStr = String(totalSec % 60).padStart(2, "0");
+
     ctx.textAlign = "center";
-    ctx.font = "900 36px Microsoft JhengHei, sans-serif";
-    ctx.fillStyle = st.winner === myTeam ? "#2ecc71" : "#ff4757";
-    ctx.fillText(st.winner === myTeam ? "勝利 VICTORY!" : "敗北 DEFEAT!", SCREEN_W / 2, 228);
-    ctx.font = "700 15px Microsoft JhengHei, sans-serif";
-    ctx.fillStyle = "#fff";
-    ctx.fillText("點擊上方「重新開局 (Rematch)」可立即再戰一場", SCREEN_W / 2, 266);
+    ctx.font = "900 34px Microsoft JhengHei, sans-serif";
+    ctx.fillStyle = isWin ? "#2ecc71" : "#ff4757";
+    ctx.fillText(isWin ? "勝利 VICTORY!" : "敗北 DEFEAT!", SCREEN_W / 2, py + 48);
+
+    ctx.font = "700 13px Microsoft JhengHei, sans-serif";
+    ctx.fillStyle = "#fde68a";
+    ctx.fillText(`對戰時間 ${mmStr}:${ssStr} ｜ 戰績統計總覽`, SCREEN_W / 2, py + 72);
+
+    const drawTeamStatBox = (hud, label, accent, bx) => {
+      const stats = (hud && hud.stats) || { spawns: 0, damage: 0, kills: 0, mvp: null };
+      const bw = 256, bh = 166, by = py + 88;
+      ctx.fillStyle = "rgba(22, 28, 46, 0.85)";
+      ctx.fillRect(bx, by, bw, bh);
+      ctx.strokeStyle = accent;
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(bx, by, bw, bh);
+
+      ctx.textAlign = "left";
+      ctx.font = "900 15px Microsoft JhengHei, sans-serif";
+      ctx.fillStyle = accent;
+      ctx.fillText(label, bx + 12, by + 24);
+
+      ctx.font = "700 13px Microsoft JhengHei, sans-serif";
+      ctx.fillStyle = "#e2e8f0";
+      ctx.fillText("出陣貓咪數", bx + 12, by + 50);
+      ctx.fillText("擊倒單位數", bx + 12, by + 72);
+      ctx.fillText("累積總傷害", bx + 12, by + 94);
+
+      ctx.textAlign = "right";
+      ctx.font = "800 14px Microsoft JhengHei, sans-serif";
+      ctx.fillStyle = "#fff";
+      ctx.fillText(`${Number(stats.spawns || 0).toLocaleString()} 體`, bx + bw - 12, by + 50);
+      ctx.fillText(`${Number(stats.kills || 0).toLocaleString()} 體`, bx + bw - 12, by + 72);
+      ctx.fillStyle = "#fde047";
+      ctx.fillText(`${Number(stats.damage || 0).toLocaleString()}`, bx + bw - 12, by + 94);
+
+      // MVP Section
+      ctx.fillStyle = "rgba(251, 191, 36, 0.14)";
+      ctx.fillRect(bx + 8, by + 106, bw - 16, 50);
+      ctx.strokeStyle = "rgba(251, 191, 36, 0.45)";
+      ctx.lineWidth = 1;
+      ctx.strokeRect(bx + 8, by + 106, bw - 16, 50);
+      const mvp = stats.mvp;
+      if (mvp) {
+        let iconDrawn = false;
+        const mCard = (hud && Array.isArray(hud.cards) && hud.cards.find(c => c.key === mvp.key))
+          || (Array.isArray(BASE_CATS) && BASE_CATS.find(c => c.key === mvp.key));
+        if (mCard && mCard.icon && !mCard.custom) {
+          const icImg = loadImage(`icon_${mCard.icon}`, `/assets/${mCard.icon}.png`);
+          if (icImg && icImg.complete && icImg.naturalWidth > 0) {
+            drawSubImage(ctx, icImg, 9, 21, 110, 85, bx + 14, by + 112, 48, 37);
+            iconDrawn = true;
+          }
+        }
+        const tx = iconDrawn ? bx + 68 : bx + 16;
+        ctx.textAlign = "left";
+        ctx.font = "900 12px Microsoft JhengHei, sans-serif";
+        ctx.fillStyle = "#fbbf24";
+        ctx.fillText(`MVP｜${String(mvp.name || "").slice(0, 11)}`, tx, by + 127);
+        ctx.font = "700 12px Microsoft JhengHei, sans-serif";
+        ctx.fillStyle = "#e2e8f0";
+        ctx.fillText(`輸出 ${Number(mvp.damage || 0).toLocaleString()} (${mvp.spawns || 0}體)`, tx, by + 146);
+      } else {
+        ctx.textAlign = "center";
+        ctx.font = "700 12px Microsoft JhengHei, sans-serif";
+        ctx.fillStyle = "#94a3b8";
+        ctx.fillText("MVP｜尚無出戰紀錄", bx + bw / 2, by + 135);
+      }
+    };
+
+    const myName = (myTeam === TEAM_CAT ? st.host_name : st.guest_name) || "我方";
+    const oppName = (myTeam === TEAM_CAT ? st.guest_name : st.host_name) || "對手";
+    drawTeamStatBox(myHud, `我方：${String(myName).slice(0, 10)}`, "#38bdf8", px + 26);
+    drawTeamStatBox(oppHud, `對手：${String(oppName).slice(0, 10)}`, "#fb7185", px + pw - 26 - 256);
+
+    // One-Click Canvas Rematch Button (SCREEN_W/2 - 115 .. +115, y: 362 .. 404)
+    const rbx = SCREEN_W / 2 - 115, rby = py + 266, rbw = 230, rbh = 42;
+    const btnGrad = ctx.createLinearGradient(rbx, rby, rbx, rby + rbh);
+    btnGrad.addColorStop(0, "#fbbf24");
+    btnGrad.addColorStop(1, "#d97706");
+    ctx.fillStyle = btnGrad;
+    ctx.fillRect(rbx, rby, rbw, rbh);
+    ctx.strokeStyle = "#fef3c7";
+    ctx.lineWidth = 2;
+    ctx.strokeRect(rbx, rby, rbw, rbh);
+    ctx.textAlign = "center";
+    ctx.font = "900 17px Microsoft JhengHei, sans-serif";
+    ctx.fillStyle = "#111827";
+    ctx.fillText("🔄 一鍵再戰 (REMATCH)", SCREEN_W / 2, rby + 27);
+    ctx.restore();
   }
 }
 
@@ -3302,6 +4180,11 @@ function setupBattleControls() {
     const mx = ((e.clientX - rect.left) / rect.width) * SCREEN_W;
     const my = ((e.clientY - rect.top) / rect.height) * SCREEN_H;
 
+    if (roomState && roomState.game_over && mx >= (SCREEN_W / 2 - 115) && mx <= (SCREEN_W / 2 + 115) && my >= 362 && my <= 404) {
+      triggerRematch();
+      return;
+    }
+
     if (my >= 522) {
       // Deploy Bar Clicks (Worker Cat, 10-Card 2-Row Formation Grid, Cat Cannon)
       if (mx >= 8 && mx <= 226 && my >= 584 && my <= 720) {
@@ -3324,6 +4207,12 @@ function setupBattleControls() {
           }
         }
       }
+    } else if (mx >= 495 && mx <= 785 && my >= 18 && my <= 46 && roomState) {
+      const stageLen = roomState.length || 5200;
+      const worldScale = BATTLE_WORLD_SCALE * battleZoom;
+      const frac = Math.max(0, Math.min(1, (mx - 495) / 290));
+      cameraX = frac * (stageLen * worldScale) - SCREEN_W * 0.5;
+      manualCameraHold = 150;
     } else {
       isDraggingCam = true;
       dragStartX = mx;

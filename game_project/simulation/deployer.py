@@ -96,11 +96,15 @@ class CatDeployer:
 
         # Authentic PONOS unitlevel.csv growth curve matching ARM64 0x9632d8 / 0x9645a8
         cat_id_str = str(base_spec.get("id", key))
-        if self.cat_levels.get("__max__"):
+        explicit_lv = self.cat_levels.get(str(key), self.cat_levels.get(cat_id_str))
+        if explicit_lv is not None:
+            max_cap = max(50, int(base_spec.get("max_level", 50)))
+            level = max(1, min(max_cap, int(explicit_lv)))
+        elif self.cat_levels.get("__max__"):
             level = max(1, int(base_spec.get("max_level", 50)))
         else:
             default_lv = self.cat_levels.get("__default__", 1)
-            level = max(1, int(self.cat_levels.get(cat_id_str, self.cat_levels.get(str(key), default_lv))))
+            level = max(1, int(default_lv))
         brackets = base_spec.get("level_brackets")
         if not brackets:
             is_crazed = "crazed" in str(key).lower() or "狂亂" in base_spec.get("name", "")
