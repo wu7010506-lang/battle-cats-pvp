@@ -470,7 +470,50 @@
     }
 
     .formation-slot-card:hover { border-color: var(--gold); transform: translateY(-2px); }
-    .formation-slot-card.filled { border-color: #c89818; background: #172033; }
+    .formation-slot-card.filled { border-color: #c89818; background: #172033; cursor: grab; }
+    .formation-slot-card.dragging { opacity: 0.45; transform: scale(0.96); }
+    .formation-slot-card.drag-over { border-color: #38bdf8; box-shadow: 0 0 12px rgba(56, 189, 248, 0.55); background: #1d2d47; }
+    .form-switch-btn {
+      padding: 4px 10px;
+      font-size: 11px;
+      font-weight: 800;
+      border-radius: 6px;
+      border: 1px solid #354769;
+      background: #101726;
+      color: #cbd5e1;
+      cursor: pointer;
+    }
+    .form-switch-btn.active {
+      border-color: #fbbf24;
+      background: linear-gradient(180deg, #fbbf24, #d97706);
+      color: #111827;
+    }
+    .combo-catalog-drawer {
+      margin-top: 8px;
+      padding: 10px;
+      background: rgba(11, 16, 28, 0.94);
+      border: 1px solid #394d72;
+      border-radius: 9px;
+      text-align: left;
+      max-height: 240px;
+      overflow-y: auto;
+    }
+    .combo-cat-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      padding: 5px 8px;
+      border-bottom: 1px solid rgba(57, 77, 114, 0.45);
+      font-size: 11px;
+    }
+    .orb-box {
+      margin-top: 8px;
+      padding: 8px 10px;
+      background: #101727;
+      border: 1px solid #3a2d5c;
+      border-radius: 8px;
+    }
 
     .slot-hotkey {
       position: absolute;
@@ -837,6 +880,19 @@
       height: auto;
       display: block;
       cursor: pointer;
+      touch-action: none;
+    }
+    .chat-strip {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-top: 8px;
+      padding: 8px 12px;
+      background: #0d1322;
+      border: 1px solid #283652;
+      border-radius: 10px;
     }
 
     .form-grid-3 {
@@ -869,11 +925,15 @@
       <span class="brand-pill">WEB PvP v15.6</span>
       <h1>貓咪大戰爭 — 線上聯機對戰</h1>
     </div>
-    <nav class="nav-tabs">
+    <nav class="nav-tabs" style="align-items:center;">
       <button class="tab-btn active" id="tabLobbyBtn" onclick="switchTab('lobby')">對戰入口</button>
       <button class="tab-btn" id="tabFormationBtn" onclick="switchTab('formation')">編隊與角色調整</button>
       <button class="tab-btn" id="tabBattleBtn" onclick="switchTab('battle')">對戰畫面</button>
       <button class="tab-btn" id="tabStudioBtn" onclick="switchTab('studio')">自製角色工坊</button>
+      <div style="display:flex;align-items:center;gap:6px;margin-left:8px;background:#101726;border:1px solid #2b3b5a;border-radius:8px;padding:4px 9px;">
+        <button type="button" id="muteToggleBtn" onclick="AUDIO.toggleMute()" title="靜音/開啟音效" style="background:none;border:none;color:#fde68a;cursor:pointer;font-size:15px;padding:0;">🔊</button>
+        <input type="range" id="volumeSlider" min="0" max="100" value="55" oninput="AUDIO.setVolume(this.value / 100)" style="width:72px;accent-color:#fbbf24;cursor:pointer;" title="主音量調整" />
+      </div>
     </nav>
   </header>
 
@@ -927,10 +987,16 @@
             <label for="hostCannonSelect">我方貓咪砲種類 (Ototo Cannon)</label>
             <select id="hostCannonSelect" onchange="setSelectedCannon(this.value)"></select>
           </div>
-          <label style="display:flex;align-items:center;gap:8px;font-size:12px;font-weight:800;color:#fde68a;background:#101726;border:1px solid #354768;padding:7px 11px;border-radius:9px;cursor:pointer;margin-bottom:12px;">
-            <input type="checkbox" id="richCatCheckbox" style="accent-color:#f59e0b;width:16px;height:16px;" />
-            土豪貓模式（雙方開局工作狂貓 Lv.8・立即快節奏決戰）
-          </label>
+          <div style="display:flex;flex-direction:column;gap:6px;margin-bottom:12px;">
+            <label style="display:flex;align-items:center;gap:8px;font-size:12px;font-weight:800;color:#fde68a;background:#101726;border:1px solid #354768;padding:7px 11px;border-radius:9px;cursor:pointer;">
+              <input type="checkbox" id="richCatCheckbox" style="accent-color:#f59e0b;width:16px;height:16px;" />
+              土豪貓模式（雙方開局工作狂貓 Lv.8・立即快節奏決戰）
+            </label>
+            <label style="display:flex;align-items:center;gap:8px;font-size:12px;font-weight:800;color:#bae6fd;background:#101726;border:1px solid #354768;padding:7px 11px;border-radius:9px;cursor:pointer;">
+              <input type="checkbox" id="sniperCatCheckbox" style="accent-color:#38bdf8;width:16px;height:16px;" />
+              狙擊手道具（定時擊退最前線敵軍並造成 5% 最大體力傷害）
+            </label>
+          </div>
           <div class="btn-row">
             <button class="btn btn-ai" onclick="createRoom(true)">單人 vs AI 立即開戰</button>
             <button class="btn btn-host" onclick="createRoom(false)">建立房號等待朋友</button>
@@ -1020,7 +1086,7 @@
               <span id="syncRoomDeckStatus" style="color:#86efac;font-size:12px;font-weight:700;">開戰自動套用</span>
             </div>
           </div>
-          <div style="font-size:11px;color:#e9cfa1;">點擊上方卡槽移除／點擊下方角色加入或右側調整等級、本能與查看圖鑑圖示</div>
+          <div style="font-size:11px;color:#e9cfa1;">拖曳上方卡槽可互換順序（第 1～5 格可觸發聯組）／點擊移除／右側切換 1～4 階形態、等級、本能與本能玉</div>
           <div class="formation-grid-10" id="formationTray10"></div>
           <div id="activeCombosBar" style="margin-top:8px;text-align:center;"></div>
         </div>
@@ -1040,10 +1106,11 @@
           <div class="roster-cards-grid" id="deckChipsContainer"></div>
 
           <div class="inspector-box">
-            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
               <strong id="inspName" style="font-size:15px;color:var(--gold-bright);">摩西根貓</strong>
               <span id="inspRarityBadge" class="rarity-badge rarity-0">基本</span>
             </div>
+            <div id="inspFormSwitcher" style="display:none;gap:5px;flex-wrap:wrap;margin-bottom:8px;"></div>
             <canvas id="formationPreviewCanvas" width="320" height="175"></canvas>
             <div id="formationAnimationControls" style="display:flex;gap:6px;margin-bottom:8px;">
               <button type="button" id="animBtnWalk" class="preset-btn" style="flex:1;padding:4px 0;background:#2b426b;color:#ffcc33;" onclick="setFormationPreviewAnim('walk')">行走</button>
@@ -1072,6 +1139,7 @@
         </div>
         <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
           <button type="button" id="cpuAutoBattleBtn" class="preset-btn" onclick="toggleCpuAutoBattle()" title="開啟後自動升級工作狂貓、出兵與發射貓咪砲">貓咪電腦：關</button>
+          <button type="button" id="sniperToggleBtn" class="preset-btn" onclick="toggleBattleSniper()" title="切換狙擊手道具（每 10 秒擊退前線敵人）">狙擊手：關</button>
           <select id="battleBgSelect" onchange="changeBattleBackground(this.value)" title="即時切換對戰背景" style="width:auto;padding:6px 10px;font-size:12px;font-weight:800;"></select>
           <select id="battleSpeedSelect" onchange="changeBattleSpeed(this.value)" style="width:auto;padding:6px 10px;font-size:12px;font-weight:800;">
             <option value="0.5">0.5x 慢動作</option>
@@ -1087,6 +1155,20 @@
 
       <div class="canvas-wrap">
         <canvas id="battleCanvas" width="1280" height="720"></canvas>
+      </div>
+      <div class="chat-strip" id="battleChatBar">
+        <div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center;">
+          <span style="font-size:11px;font-weight:800;color:#fbbf24;margin-right:2px;">快捷訊息：</span>
+          <button type="button" class="preset-btn" onclick="sendQuickChat('請多指教！')">請多指教！</button>
+          <button type="button" class="preset-btn" onclick="sendQuickChat('小心貓咪砲！')">小心貓咪砲！</button>
+          <button type="button" class="preset-btn" onclick="sendQuickChat('大軍壓境！')">大軍壓境！</button>
+          <button type="button" class="preset-btn" onclick="sendQuickChat('打得漂亮！')">打得漂亮！</button>
+          <button type="button" class="preset-btn" onclick="sendQuickChat('差一點！')">差一點！</button>
+        </div>
+        <div style="display:flex;gap:6px;align-items:center;flex:1;min-width:210px;max-width:340px;">
+          <input type="text" id="chatMessageInput" maxlength="60" placeholder="輸入聯機訊息 (Enter 發送)..." onkeydown="if(event.key==='Enter'){sendQuickChat(this.value);this.value='';}" style="padding:5px 9px;font-size:12px;" />
+          <button type="button" class="preset-btn" onclick="const inp=document.getElementById('chatMessageInput');if(inp){sendQuickChat(inp.value);inp.value='';}">發送</button>
+        </div>
       </div>
     </section>
 
@@ -1191,6 +1273,6 @@
 
   <div class="toast" id="toastBox"></div>
 
-  <script src="/web/app.js?v=27"></script>
+  <script src="/web/app.js?v=30"></script>
 </body>
 </html>

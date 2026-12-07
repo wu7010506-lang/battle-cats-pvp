@@ -239,6 +239,8 @@ class OfficialDataParser:
         self.cats: Dict[int, CatData] = {}
         self.expanded_cats: Dict[str, CatData] = {}
         self.final_form_cats: Dict[str, CatData] = {}
+        self.all_form_cats: Dict[str, CatData] = {}
+        self.cat_forms_by_id: Dict[int, List[str]] = {}
         self.enemies: Dict[int, EnemyData] = {}
         self.stages: Dict[int, StageData] = {}
         self.stage_names: List[str] = []
@@ -650,9 +652,12 @@ class OfficialDataParser:
             if not any(n for n, _ in exp_entries):
                 continue
 
-            # Select highest available evolution form (u > s > c > f) with complete rig
-            best_fi = None
-            best_form = None
+            # Build CatData for EVERY valid evolution form (f, c, s, u) with complete rig,
+            # while selecting highest available form (u > s > c > f) as final_form_cats primary.
+            r_key, r_label, max_base_lv, max_plus_lv = self.get_unit_buy_meta(uid)
+            unit_talents = TalentCatalog.get_instance().get_talents(uid)
+            level_brackets = self.get_unit_level_brackets(uid)
+            valid_form_objs: List[CatData] = []
             for fi in range(min(len(csv_lines), 4)):
                 fm = forms[fi]
                 code = f"{uid:03d}_{fm}"
@@ -660,82 +665,82 @@ class OfficialDataParser:
                     f"{code}.mamodel", f"{code}.imgcut", f"{code}.png",
                     f"{code}00.maanim", f"{code}01.maanim", f"{code}02.maanim",
                 )
-                if all(r.lower() in avail for r in req):
-                    best_fi = fi
-                    best_form = fm
+                if not all(r.lower() in avail for r in req):
+                    continue
+                target_line = csv_lines[fi]
+                row = [int(x.strip()) for x in target_line.split(",") if x.strip().lstrip("-").isdigit()]
+                if len(row) < 8:
+                    continue
 
-            if best_fi is None or best_form is None:
+                name = ""
+                desc = ""
+                if fi < len(exp_entries) and exp_entries[fi][0]:
+                    name, desc = exp_entries[fi]
+                else:
+                    for idx in range(min(fi, len(exp_entries) - 1), -1, -1):
+                        if exp_entries[idx][0]:
+                            name, desc = exp_entries[idx]
+                            break
+                if not name:
+                    continue
+
+                target_traits, abilities, attack_hits, total_atk, max_foreswing = self._parse_cat_csv_row(row)
+                tex_code = f"{uid:03d}_{fm}"
+                u_key = f"cat_{uid:03d}_{fm}"
+                f_windup = attack_hits[0]["foreswing"]
+                cd_frames = max(60, row[7] * 2)
+                if tex_code in anim_len_cache:
+                    atk_len = max(max_foreswing + 2, anim_len_cache[tex_code])
+                else:
+                    atk_len = self._get_maanim_attack_len(tex_code, max_foreswing)
+                    anim_len_cache[tex_code] = atk_len
+                    cache_dirty = True
+
+                form_obj = CatData(
+                    id=uid,
+                    name=name,
+                    description=desc,
+                    hp=row[0],
+                    knockback_count=max(1, row[1]),
+                    speed=max(1, row[2]),
+                    attack_power=total_atk,
+                    attack_interval=max(0, row[4] * 2),
+                    attack_range=row[5],
+                    cost=row[6],
+                    cooldown_frames=cd_frames,
+                    target_type="area" if len(row) > 12 and row[12] == 1 else "single",
+                    attack_windup=f_windup,
+                    color=(240, 235, 220),
+                    radius=24,
+                    texture_code=tex_code,
+                    icon_code=f"uni{uid:03d}_{fm}00",
+                    unlock_stage=0,
+                    upgrade_costs=[],
+                    target_traits=target_traits,
+                    abilities=abilities,
+                    attack_anim_len=atk_len,
+                    rarity=r_key,
+                    rarity_label=r_label,
+                    unit_key=u_key,
+                    render_scale=UNIT_RENDER_SCALE,
+                    attack_hits=attack_hits,
+                    hitbox_front=row[8] if len(row) > 8 else 0,
+                    hitbox_back=row[9] if len(row) > 9 else 320,
+                    level_brackets=level_brackets,
+                    max_base_level=max_base_lv,
+                    max_plus_level=max_plus_lv,
+                    max_level=max_base_lv + max_plus_lv,
+                    form=fm,
+                    form_label=form_labels.get(fm, "一階"),
+                    talents=unit_talents,
+                )
+                self.all_form_cats[u_key] = form_obj
+                self.cat_forms_by_id.setdefault(uid, []).append(u_key)
+                valid_form_objs.append(form_obj)
+
+            if not valid_form_objs:
                 continue
-
-            target_line = csv_lines[best_fi]
-            row = [int(x.strip()) for x in target_line.split(",") if x.strip().lstrip("-").isdigit()]
-            if len(row) < 8:
-                continue
-
-            # Name & description for chosen form (fallback to previous non-empty form name if blank)
-            name = ""
-            desc = ""
-            if best_fi < len(exp_entries) and exp_entries[best_fi][0]:
-                name, desc = exp_entries[best_fi]
-            else:
-                for idx in range(min(best_fi, len(exp_entries) - 1), -1, -1):
-                    if exp_entries[idx][0]:
-                        name, desc = exp_entries[idx]
-                        break
-            if not name:
-                continue
-
-            r_key, r_label, max_base_lv, max_plus_lv = self.get_unit_buy_meta(uid)
-            target_traits, abilities, attack_hits, total_atk, max_foreswing = self._parse_cat_csv_row(row)
-            tex_code = f"{uid:03d}_{best_form}"
-            u_key = f"cat_{uid:03d}_{best_form}"
-            f_windup = attack_hits[0]["foreswing"]
-            cd_frames = max(60, row[7] * 2)
-            if tex_code in anim_len_cache:
-                atk_len = max(max_foreswing + 2, anim_len_cache[tex_code])
-            else:
-                atk_len = self._get_maanim_attack_len(tex_code, max_foreswing)
-                anim_len_cache[tex_code] = atk_len
-                cache_dirty = True
-
-            cat_obj = CatData(
-                id=uid,
-                name=name,
-                description=desc,
-                hp=row[0],
-                knockback_count=max(1, row[1]),
-                speed=max(1, row[2]),
-                attack_power=total_atk,
-                attack_interval=max(0, row[4] * 2),
-                attack_range=row[5],
-                cost=row[6],
-                cooldown_frames=cd_frames,
-                target_type="area" if len(row) > 12 and row[12] == 1 else "single",
-                attack_windup=f_windup,
-                color=(240, 235, 220),
-                radius=24,
-                texture_code=tex_code,
-                icon_code=f"uni{uid:03d}_{best_form}00",
-                unlock_stage=0,
-                upgrade_costs=[],
-                target_traits=target_traits,
-                abilities=abilities,
-                attack_anim_len=atk_len,
-                rarity=r_key,
-                rarity_label=r_label,
-                unit_key=u_key,
-                render_scale=UNIT_RENDER_SCALE,
-                attack_hits=attack_hits,
-                hitbox_front=row[8] if len(row) > 8 else 0,
-                hitbox_back=row[9] if len(row) > 9 else 320,
-                level_brackets=self.get_unit_level_brackets(uid),
-                max_base_level=max_base_lv,
-                max_plus_level=max_plus_lv,
-                max_level=max_base_lv + max_plus_lv,
-                form=best_form,
-                form_label=form_labels.get(best_form, "一階"),
-                talents=TalentCatalog.get_instance().get_talents(uid),
-            )
+            cat_obj = valid_form_objs[-1]
             discovered.append((rarity_order.get(r_key, 9), uid, cat_obj))
 
         discovered.sort(key=lambda t: (t[0], t[1]))
@@ -1163,6 +1168,12 @@ class OfficialDataParser:
 
     def get_final_form_cats(self) -> Dict[str, CatData]:
         return dict(self.final_form_cats)
+
+    def get_all_form_cats(self) -> Dict[str, CatData]:
+        return dict(self.all_form_cats)
+
+    def get_cat_forms_by_id(self) -> Dict[int, List[str]]:
+        return {k: list(v) for k, v in self.cat_forms_by_id.items()}
 
     def get_all_enemies(self) -> Dict[int, EnemyData]:
         return dict(self.enemies)

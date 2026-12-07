@@ -8,7 +8,7 @@ Backed 100% by official reverse engineered data from DataLocal.pack:
 Zero synthetic or guessed values.
 """
 
-from typing import Dict, Any, Union, Optional
+from typing import Dict, Any, Union, Optional, List
 from .constants import UNIT_RENDER_SCALE
 from .official_data_parser import OfficialDataParser, CatData, EnemyData, StageData
 
@@ -65,6 +65,15 @@ for u_key, cat_data in _parser.get_final_form_cats().items():
     CAT_REGISTRY[u_key] = spec
     CAT_REGISTRY[spec["texture_code"]] = spec
     FINAL_CAT_KEYS.append(u_key)
+
+# 1c. All Valid Evolution Forms (1st/2nd/3rd/4th) registered without altering FINAL_CAT_KEYS order
+CAT_FORMS_BY_ID: Dict[int, List[str]] = _parser.get_cat_forms_by_id()
+for u_key, cat_data in _parser.get_all_form_cats().items():
+    if u_key not in CAT_REGISTRY:
+        spec = cat_data.to_dict()
+        spec["key"] = u_key
+        CAT_REGISTRY[u_key] = spec
+        CAT_REGISTRY[spec["texture_code"]] = spec
 
 # 2. Official Enemies (Loaded dynamically from t_unit.csv)
 ENEMY_REGISTRY: Dict[Union[str, int], Dict[str, Any]] = {}

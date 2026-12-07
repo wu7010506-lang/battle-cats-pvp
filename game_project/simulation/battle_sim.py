@@ -148,6 +148,10 @@ class SimUnit:
         self.is_warped = False
         self.warp_timer = 0
         self.warp_dest_x = float(pos_x)
+        # Conjure / Spirit ability (unit CSV col 110)
+        self.spirit_id = int(self.abilities.get("spirit_id", 0))
+        self.can_conjure = self.spirit_id > 0
+        self.deck_slot_idx = -1
 
     def is_in_knockback(self) -> bool:
         return self.knockback_timer > 0
@@ -289,7 +293,7 @@ class BattleSimulation:
             if cid is None or not isinstance(cid, int):
                 return None
             tc = spec.get("texture_code", "")
-            form = 1 if "_c" in tc else (2 if "_s" in tc else 0)
+            form = 3 if "_u" in tc else (2 if "_s" in tc else (1 if "_c" in tc else 0))
             return (cid, form)
 
         t0_deck_forms = [_resolve_deck_form(k) for k in (deck or [])[:5]]
@@ -385,6 +389,9 @@ class BattleSimulation:
                 w.add_money(eff["initial_money"])
 
         self.slow_motion_timer: int = 0
+        # Sniper the Cat (定時擊退最前線敵軍)
+        self.sniper_enabled: Dict[int, bool] = {TEAM_CAT: False, TEAM_ENEMY: False}
+        self.sniper_cooldown: Dict[int, int] = {TEAM_CAT: 90, TEAM_ENEMY: 90}
 
         # Apply EoC treasure, Cat Research (native 0x47aa0c: 6*(lv-1)f), and Nyancombo cooldown reduction to deployers
         self.research_reductions = {
@@ -606,7 +613,7 @@ class BattleSimulation:
         opp_dir = -1 if opp_team == TEAM_CAT else 1
         for slot in range(1, MAX_UNITS_PER_TEAM):
             u = self.units[opp_team][slot]
-            if u and u.is_alive and not getattr(u, 'is_burrowing', False) and not getattr(u, 'is_corpse', False) and not getattr(u, 'is_warped', False) and not u.is_in_knockback():
+            if u and u.is_alive and (ctype == "holyblast" or not getattr(u, 'is_burrowing', False)) and not getattr(u, 'is_corpse', False) and not getattr(u, 'is_warped', False) and not u.is_in_knockback():
                 u_front = u.pos_x - opp_dir * getattr(u, "hitbox_front", 0)
                 if curr_min_x <= u_front <= curr_max_x or curr_min_x <= u.pos_x <= curr_max_x:
                     self._cannon_hit(u, opp_team, ctype=ctype)
@@ -724,6 +731,25 @@ class BattleSimulation:
             u.hp -= dmg
             self._emit_event({"type": "damage", "x": u.pos_x, "radius": u.radius, "damage": dmg, "team": opp_team, "target_id": f"{opp_team}_{u.slot}", "attacker_team": 1 - opp_team, "attacker_key": "__cannon__"})
 
+        elif ctype == "holyblast":
+            # Native Holyblast (type 5): unearth burrowing Zombies, 15% max HP + 3s Freeze vs Zombies (quarter power vs non-Zombies)
+            if getattr(u, "is_burrowing", False):
+                u.is_burrowing = False
+                u.burrow_timer = 0
+                u.anim_state = "walk"
+                self._emit_event({"type": "burrow_up", "x": u.pos_x, "team": opp_team})
+            if "zombie" in u.traits:
+                dmg = max(1, (u.max_hp * 150) // 1000)
+                if not u.abilities.get("freeze_immune", False):
+                    u.freeze_timer = max(u.freeze_timer, 90)
+                self._knockback(u, "cannon")
+                self._emit_event({"type": "knockback", "x": u.pos_x, "radius": u.radius, "team": opp_team, "kind": "cannon"})
+            else:
+                c_pwr = self.cannon_powers.get(1 - opp_team, self.cannon_power)
+                dmg = max(1, c_pwr // 4)
+            u.hp -= dmg
+            self._emit_event({"type": "damage", "x": u.pos_x, "radius": u.radius, "damage": dmg, "team": opp_team, "target_id": f"{opp_team}_{u.slot}", "attacker_team": 1 - opp_team, "attacker_key": "__cannon__"})
+
         elif ctype == "breakerblast":
             c_pwr = self.cannon_powers.get(1 - opp_team, self.cannon_power)
             if getattr(u, "aku_shield", 0) > 0:
@@ -783,10 +809,56 @@ class BattleSimulation:
                 return slot
         return None
 
+    def conjure_spirit(self, team: int, caster: SimUnit) -> bool:
+        """Triggers Conjure Spirit AoE summon for a unit with spirit_id (col 110)."""
+        if self.game_over or caster is None or not caster.is_alive or not caster.can_conjure:
+            return False
+        caster.can_conjure = False
+        opp_team = 1 - team
+        direction = -1 if team == TEAM_CAT else 1
+        strike_x = caster.pos_x + direction * 200.0
+        min_x, max_x = strike_x - 320.0, strike_x + 320.0
+        spirit_spec = CAT_REGISTRY.get(caster.spirit_id) or {}
+        spirit_ap = int(spirit_spec.get("attack_power", 0))
+        dmg = max(1, spirit_ap * 8) if spirit_ap > 0 else max(1, int(caster.attack_power * 1.5))
+
+        for s in range(1, MAX_UNITS_PER_TEAM):
+            u = self.units[opp_team][s]
+            if u and u.is_alive and not getattr(u, "is_burrowing", False) and not getattr(u, "is_corpse", False) and not getattr(u, "is_warped", False):
+                if min_x <= u.pos_x <= max_x:
+                    hit_dmg = 1 if ("metal" in u.traits or u.abilities.get("is_metal", False)) else dmg
+                    u.hp -= hit_dmg
+                    if not u.abilities.get("slow_immune", False):
+                        u.slow_timer = max(u.slow_timer, 90)
+                    if not u.abilities.get("kb_immune", False):
+                        self._knockback(u, "kb")
+                        self._emit_event({"type": "knockback", "x": u.pos_x, "radius": u.radius, "team": opp_team, "kind": "kb"})
+                    self._emit_event({
+                        "type": "damage", "x": u.pos_x, "radius": u.radius, "damage": hit_dmg,
+                        "is_crit": False, "is_savage": False, "team": opp_team,
+                        "target_is_castle": False, "target_id": f"{opp_team}_{u.slot}",
+                        "attacker_id": f"{team}_{caster.slot}", "attacker_team": team,
+                        "attacker_key": caster.key, "attacker_name": caster.name,
+                    })
+                    if u.hp <= 0:
+                        u.hp = 0
+                        u.is_alive = False
+                        u.is_dying = True
+                        self._knockback(u, "hitback")
+        self._emit_event({
+            "type": "conjure_spirit", "x": strike_x, "team": team,
+            "spirit_id": caster.spirit_id, "name": caster.name,
+        })
+        self._update_deaths_and_castles()
+        return True
+
     def deploy_unit(self, team: int, deck_idx: int) -> bool:
         """Symmetrical deployment for Team 0 (Right) or Team 1 (Left in PvP mode)."""
         if self.game_over:
             return False
+        for existing in self.units[team][1:]:
+            if existing is not None and existing.is_alive and existing.deck_slot_idx == deck_idx and existing.can_conjure:
+                return self.conjure_spirit(team, existing)
         slot = self.find_free_slot(team)
         if slot is None:
             return False
@@ -811,6 +883,7 @@ class BattleSimulation:
         castle_x = self.get_castle(team).pos_x
         spawn_x = (castle_x - 30) if team == TEAM_CAT else (castle_x + 30)
         new_unit = SimUnit(team=team, slot=slot, unit_key=unit_key, spec=spec, pos_x=spawn_x)
+        new_unit.deck_slot_idx = deck_idx
 
         if not spec.get("fixed_stats"):
             tr_hp_mult = team_tr.get("cat_hp_mult", 1.0)
@@ -978,7 +1051,7 @@ class BattleSimulation:
                 span_max_x = max(cw["start_x"], current_reach_x)
                 for slot in range(1, MAX_UNITS_PER_TEAM):
                     u = self.units[opp_t][slot]
-                    if u and u.is_alive and not getattr(u, 'is_burrowing', False) and not getattr(u, 'is_corpse', False) and not getattr(u, 'is_warped', False) and not u.is_in_knockback() and id(u) not in cw["hit_ids"]:
+                    if u and u.is_alive and (cw.get("cannon_type") == "holyblast" or not getattr(u, 'is_burrowing', False)) and not getattr(u, 'is_corpse', False) and not getattr(u, 'is_warped', False) and not u.is_in_knockback() and id(u) not in cw["hit_ids"]:
                         u_front = u.pos_x - opp_dir * getattr(u, "hitbox_front", 0)
                         if span_min_x <= u_front <= span_max_x or span_min_x <= u.pos_x <= span_max_x:
                             self._cannon_hit(u, opp_t, ctype=cw.get("cannon_type", "normal"))
@@ -1016,6 +1089,41 @@ class BattleSimulation:
             )
             for spawn_req in enemies_to_spawn:
                 self.spawn_enemy(spawn_req)
+
+        # 2b. Sniper the Cat periodic frontline knockback (every 300f = 10.0s)
+        for s_team in (TEAM_CAT, TEAM_ENEMY):
+            if self.sniper_enabled.get(s_team, False):
+                self.sniper_cooldown[s_team] = max(0, self.sniper_cooldown.get(s_team, 90) - 1)
+                if self.sniper_cooldown[s_team] <= 0:
+                    opp_t = 1 - s_team
+                    c_x = self.get_castle(s_team).pos_x
+                    cands = [
+                        u for u in self.units[opp_t][1:]
+                        if u is not None and u.is_alive and not getattr(u, "is_burrowing", False)
+                        and not getattr(u, "is_corpse", False) and not getattr(u, "is_warped", False)
+                    ]
+                    if cands:
+                        target = min(cands, key=lambda u: abs(u.pos_x - c_x))
+                        s_dmg = max(1, target.max_hp // 20)
+                        target.hp -= s_dmg
+                        if not target.abilities.get("kb_immune", False):
+                            self._knockback(target, "kb")
+                            self._emit_event({"type": "knockback", "x": target.pos_x, "radius": target.radius, "team": opp_t, "kind": "kb"})
+                        self._emit_event({
+                            "type": "damage", "x": target.pos_x, "radius": target.radius, "damage": s_dmg,
+                            "is_crit": False, "is_savage": False, "team": opp_t,
+                            "target_is_castle": False, "target_id": f"{opp_t}_{target.slot}",
+                            "attacker_team": s_team, "attacker_key": "__cannon__",
+                        })
+                        if target.hp <= 0:
+                            target.hp = 0
+                            target.is_alive = False
+                            target.is_dying = True
+                            self._knockback(target, "hitback")
+                        self._emit_event({
+                            "type": "sniper_shot", "team": s_team, "from_x": c_x, "to_x": target.pos_x, "damage": s_dmg
+                        })
+                        self.sniper_cooldown[s_team] = 300
 
         # 3. Outer movement loop [1..50]
         self._update_movement()
@@ -1839,6 +1947,29 @@ class BattleSimulation:
         if target.slot != SLOT_CASTLE and not attacker_cursed:
             if "sage" in target.traits and attacker.abilities.get("sage_slayer", False):
                 raw_damage = NativeDamageEngine.calculate_damage(raw_damage, 1200)
+
+        # Talent Orb combat multipliers (matching target/attacker trait & non-cursed)
+        atk_orb = attacker.abilities.get("talent_orb") if (target.slot != SLOT_CASTLE and not attacker_cursed) else None
+        if isinstance(atk_orb, dict) and atk_orb.get("trait") in target.traits:
+            o_eff = atk_orb.get("effect")
+            o_gr = str(atk_orb.get("grade", "S")).upper()
+            if o_eff == "atk_up":
+                pm = {"S": 1200, "A": 1150, "B": 1100}.get(o_gr, 1100)
+                raw_damage = NativeDamageEngine.calculate_damage(raw_damage, pm)
+            elif o_eff == "strong_up" and attacker.abilities.get("strong", False):
+                pm = {"S": 1200, "A": 1150, "B": 1100}.get(o_gr, 1100)
+                raw_damage = NativeDamageEngine.calculate_damage(raw_damage, pm)
+            elif o_eff == "massive_up" and (attacker.abilities.get("massive_damage", False) or attacker.abilities.get("insane_damage", False)):
+                pm = {"S": 1350, "A": 1250, "B": 1150}.get(o_gr, 1150)
+                raw_damage = NativeDamageEngine.calculate_damage(raw_damage, pm)
+
+        def_orb = target.abilities.get("talent_orb") if (target.slot != SLOT_CASTLE and not target_cursed) else None
+        if isinstance(def_orb, dict) and def_orb.get("trait") in attacker.traits:
+            d_eff = def_orb.get("effect")
+            d_gr = str(def_orb.get("grade", "S")).upper()
+            if d_eff == "def_up" or (d_eff == "resistant_up" and (target.abilities.get("resistant", False) or target.abilities.get("insanely_tough", False))):
+                pm = {"S": 800, "A": 850, "B": 900}.get(d_gr, 900)
+                raw_damage = max(1, NativeDamageEngine.calculate_damage(raw_damage, pm))
 
         # 4. Critical Hit (2x damage, bypasses Metal) & Savage Blow (Col 82/83, does NOT bypass Metal)
         is_crit = _proc_flag("crit", "crit_prob")

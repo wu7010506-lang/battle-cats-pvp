@@ -35,7 +35,7 @@ except Exception:
     pass
 
 from .core.constants import TEAM_CAT, TEAM_ENEMY, SLOT_CASTLE, KNOCKBACK_FRAMES_DEFAULT, UNIT_RENDER_SCALE
-from .core.unit_data import CAT_REGISTRY, ENEMY_REGISTRY, OFFICIAL_CAT_KEYS, FINAL_CAT_KEYS
+from .core.unit_data import CAT_REGISTRY, ENEMY_REGISTRY, OFFICIAL_CAT_KEYS, FINAL_CAT_KEYS, CAT_FORMS_BY_ID
 from .core.official_data_parser import compute_ponos_level_stat
 from .core.custom_unit_loader import CustomUnitLoader
 from .simulation.battle_sim import BattleSimulation, SimUnit
@@ -93,11 +93,89 @@ CANNON_TYPE_CATALOG = [
     {"id": "iron_wall", "name": "鐵壁砲 (召喚鋼鐵盾護陣)", "short": "鐵壁砲"},
     {"id": "thunderbolt", "name": "雷射砲 (落雷暫停 2.5 秒)", "short": "雷射砲"},
     {"id": "waterblast", "name": "水砲 (對鋼鐵敵 30% 最大HP)", "short": "水砲"},
+    {"id": "holyblast", "name": "天使砲 (掘出不死＋凍結＋15%最大HP)", "short": "天使砲"},
     {"id": "breakerblast", "name": "破盾砲 (破宇宙盾／惡魔盾＋強擊退)", "short": "破盾砲"},
     {"id": "curseblast", "name": "詛咒砲 (大範圍詛咒封印特性)", "short": "詛咒砲"},
 ]
 VALID_CANNON_TYPES = {c["id"] for c in CANNON_TYPE_CATALOG}
 STAGE_LENGTH_PRESETS = (3200, 4200, 5200, 6400)
+
+TALENT_ORB_CATALOG = {
+    "effects": [
+        {"id": "atk_up", "name": "對屬性攻擊力提升 (B:+10% / A:+15% / S:+20%)"},
+        {"id": "def_up", "name": "對屬性傷害減輕 (B:-10% / A:-15% / S:-20%)"},
+        {"id": "strong_up", "name": "善於攻擊強化 (B:+10% / A:+15% / S:+20%)"},
+        {"id": "massive_up", "name": "超大傷害強化 (B:+15% / A:+25% / S:+35%)"},
+        {"id": "resistant_up", "name": "很耐打強化 (B:-10% / A:-15% / S:-20%)"},
+        {"id": "cost_down", "name": "生產費用減免 (B:-5% / A:-7% / S:-10%)"},
+        {"id": "death_surge", "name": "死亡烈波機率 (B:10% / A:15% / S:25%)"},
+    ],
+    "traits": [
+        {"id": "red", "name": "紅色敵人"},
+        {"id": "floating", "name": "飄浮敵人"},
+        {"id": "black", "name": "黑色敵人"},
+        {"id": "metal", "name": "鋼鐵敵人"},
+        {"id": "angel", "name": "天使"},
+        {"id": "alien", "name": "異星戰士"},
+        {"id": "zombie", "name": "不死生物"},
+        {"id": "relic", "name": "古代種"},
+        {"id": "aku", "name": "惡魔"},
+    ],
+    "grades": ["S", "A", "B"],
+}
+
+
+def _serialize_cat_spec(k: str, sp: Dict[str, Any]) -> Dict[str, Any]:
+    uid = int(sp.get("id", 0))
+    max_lv = int(sp.get("max_level", 50))
+    brackets = sp.get("level_brackets", [20, 20, 20, 20, 20, 20, 10, 10, 10, 10])
+    hits = sp.get("attack_hits", [])
+    max_hp = compute_ponos_level_stat(sp.get("hp", 100), max_lv, brackets)
+    if hits:
+        max_ap = sum(compute_ponos_level_stat(h.get("damage", 1), max_lv, brackets) for h in hits)
+    else:
+        max_ap = compute_ponos_level_stat(sp.get("attack_power", 20), max_lv, brackets)
+    fm = str(sp.get("form", "s"))
+    form_idx = {"f": 0, "c": 1, "s": 2, "u": 3}.get(fm, 2)
+    return {
+        "key": k,
+        "id": uid,
+        "name": sp.get("name", k),
+        "desc": sp.get("description", ""),
+        "cost": sp.get("cost", 50),
+        "hp": sp.get("hp", 100),
+        "ap": sp.get("attack_power", 20),
+        "max_hp": max_hp,
+        "max_ap": max_ap,
+        "max_level": max_lv,
+        "max_base_level": int(sp.get("max_base_level", max_lv)),
+        "max_plus_level": int(sp.get("max_plus_level", 0)),
+        "form": fm,
+        "form_index": form_idx,
+        "form_label": sp.get("form_label", "三階"),
+        "available_forms": CAT_FORMS_BY_ID.get(uid, [k]),
+        "attack_hits": hits,
+        "range": sp.get("attack_range", 140),
+        "speed": sp.get("speed", 10),
+        "kb_count": sp.get("knockback_count", sp.get("kb_count", 3)),
+        "level_brackets": brackets,
+        "foreswing": sp.get("attack_windup", 10),
+        "tba": sp.get("attack_interval", 30),
+        "cd": sp.get("cooldown_frames", 60),
+        "cd_frames": sp.get("cooldown_frames", 60),
+        "target_type": sp.get("target_type", "single"),
+        "is_area": sp.get("target_type", "single") == "area",
+        "rig": sp.get("texture_code", "000_s"),
+        "icon": sp.get("icon_code", "uni000_s00"),
+        "rarity": str(sp.get("rarity", "normal")),
+        "rarity_label": sp.get("rarity_label", "基本"),
+        "scale": sp.get("render_scale", UNIT_RENDER_SCALE),
+        "traits": sp.get("traits", []),
+        "target_traits": sp.get("target_traits", []),
+        "abilities": sp.get("abilities", {}),
+        "talents": sp.get("talents", []),
+        "custom": False,
+    }
 
 DEFAULT_PVP_DECK = (
     "cat_000_s", "cat_001_s", "cat_018_s", "cat_037_s", "cat_041_s",
@@ -253,7 +331,7 @@ def serialize_skill_rig_to_dict(
 class BattleRoom:
     """Represents an active Room identified by a Room Code (`房號`, e.g. '8492')."""
 
-    def __init__(self, room_code: str, host_name: str = "P1 房主", vs_ai: bool = False, host_deck: Optional[List[str]] = None, cat_level: int = 30, host_talent_overrides: Optional[Dict[str, List[int]]] = None, stage_bg: str = "bg000", stage_length: int = 5200, host_cannon_type: str = "normal", host_cat_levels: Optional[Dict[str, int]] = None, rich_cat: bool = False):
+    def __init__(self, room_code: str, host_name: str = "P1 房主", vs_ai: bool = False, host_deck: Optional[List[str]] = None, cat_level: int = 30, host_talent_overrides: Optional[Dict[str, List[int]]] = None, stage_bg: str = "bg000", stage_length: int = 5200, host_cannon_type: str = "normal", host_cat_levels: Optional[Dict[str, int]] = None, rich_cat: bool = False, host_talent_orbs: Optional[Dict[str, Dict[str, Any]]] = None, sniper_cat: bool = False, require_ready: bool = False):
         self.room_code = room_code
         self.host_name = host_name
         self.guest_name = "AI 電腦對手" if vs_ai else ""
@@ -276,13 +354,20 @@ class BattleRoom:
         self.p2_cannon_type: str = "normal"
         self.p1_cat_levels: Dict[str, int] = {str(k): max(1, int(v)) for k, v in (host_cat_levels or {}).items() if isinstance(v, (int, float))}
         self.p2_cat_levels: Dict[str, int] = {}
+        self.p1_talent_orbs: Dict[str, Dict[str, Any]] = {str(k): dict(v) for k, v in (host_talent_orbs or {}).items() if isinstance(v, dict)}
+        self.p2_talent_orbs: Dict[str, Dict[str, Any]] = {}
         self.rich_cat: bool = bool(rich_cat)
+        self.sniper_cat: bool = bool(sniper_cat)
+        self.require_ready: bool = bool(require_ready)
         self.status = "PLAYING" if vs_ai else "WAITING"  # WAITING -> PLAYING -> FINISHED
         self.speed_mult: float = 1.0  # 1.0 = authentic 30 FPS speed (supports 0.5, 0.75, 1.0, 1.5, 2.0)
         self._frame_accum: float = 0.0
         self.sim: Optional[BattleSimulation] = None
         self.event_log_id = 0
         self.recent_events: List[Dict[str, Any]] = []  # each item: {"id": int, "frame": int, "ev": dict}
+        self.ready_flags: Dict[int, bool] = {TEAM_CAT: False, TEAM_ENEMY: False}
+        self.chat_seq = 0
+        self.chat_log: List[Dict[str, Any]] = []
         self._reset_match_stats()
 
         if vs_ai:
@@ -342,6 +427,8 @@ class BattleRoom:
         self.sim.p2_deployer.cat_levels.update(self.p2_cat_levels)
         self.sim.deployer.talent_overrides = dict(self.p1_talent_overrides)
         self.sim.p2_deployer.talent_overrides = dict(self.p2_talent_overrides)
+        self.sim.deployer.talent_orbs = dict(self.p1_talent_orbs)
+        self.sim.p2_deployer.talent_orbs = dict(self.p2_talent_orbs)
         if self.rich_cat:
             # Rich Cat (土豪貓): start both sides at Worker Cat Lv.8
             for w in (self.sim.wallet, self.sim.p2_wallet):
@@ -352,6 +439,9 @@ class BattleRoom:
             # Standard authentic starting wallet (100 money)
             self.sim.wallet.money = 100
             self.sim.p2_wallet.money = 100
+        if self.sniper_cat:
+            self.sim.sniper_enabled[TEAM_CAT] = True
+            self.sim.sniper_enabled[TEAM_ENEMY] = True
         self._reset_match_stats()
         self._frame_accum = 0.0
         self.status = "PLAYING"
@@ -399,7 +489,7 @@ class BattleRoom:
             if tgt_team in (TEAM_CAT, TEAM_ENEMY):
                 self.match_stats[1 - tgt_team]["kills"] += 1
 
-    def join_guest(self, guest_name: str = "P2 挑戰者", guest_deck: Optional[List[str]] = None, guest_talent_overrides: Optional[Dict[str, List[int]]] = None, guest_cannon_type: str = "normal", guest_cat_levels: Optional[Dict[str, int]] = None) -> str:
+    def join_guest(self, guest_name: str = "P2 挑戰者", guest_deck: Optional[List[str]] = None, guest_talent_overrides: Optional[Dict[str, List[int]]] = None, guest_cannon_type: str = "normal", guest_cat_levels: Optional[Dict[str, int]] = None, guest_talent_orbs: Optional[Dict[str, Dict[str, Any]]] = None) -> str:
         with self.lock:
             self.guest_name = guest_name or "P2 挑戰者"
             self.guest_token = secrets.token_urlsafe(24)
@@ -409,8 +499,12 @@ class BattleRoom:
             self.p2_cannon_type = guest_cannon_type if guest_cannon_type in VALID_CANNON_TYPES else "normal"
             if isinstance(guest_cat_levels, dict):
                 self.p2_cat_levels = {str(k): max(1, int(v)) for k, v in guest_cat_levels.items() if isinstance(v, (int, float))}
+            if isinstance(guest_talent_orbs, dict):
+                self.p2_talent_orbs = {str(k): dict(v) for k, v in guest_talent_orbs.items() if isinstance(v, dict)}
             self.vs_ai = False
             self._init_simulation()
+            self.ready_flags = {TEAM_CAT: not self.require_ready, TEAM_ENEMY: not self.require_ready}
+            self.status = "READY" if self.require_ready else "PLAYING"
             self.last_active = time.time()
             self.frame_cond.notify_all()
             return self.guest_token
@@ -418,12 +512,44 @@ class BattleRoom:
     def apply_action(self, team: int, action: str, payload: Any = None, player_token: str = "") -> bool:
         with self.lock:
             self.last_active = time.time()
-            team_id = TEAM_CAT if int(team) == TEAM_CAT else TEAM_ENEMY
+            raw_team = int(team)
+            if action == "CHAT":
+                text = ""
+                sender = "觀眾" if raw_team < 0 else (self.host_name if raw_team == TEAM_CAT else self.guest_name)
+                if isinstance(payload, dict):
+                    text = str(payload.get("text", "")).strip()
+                    if payload.get("sender") and raw_team < 0:
+                        sender = str(payload.get("sender")).strip()[:16] or "觀眾"
+                elif isinstance(payload, str):
+                    text = payload.strip()
+                text = text[:60]
+                if not text:
+                    return False
+                self.chat_seq += 1
+                self.chat_log.append({
+                    "id": self.chat_seq,
+                    "team": raw_team,
+                    "sender": sender or "玩家",
+                    "text": text,
+                })
+                if len(self.chat_log) > 20:
+                    self.chat_log = self.chat_log[-20:]
+                self.frame_cond.notify_all()
+                return True
+            if raw_team < 0:
+                return False  # Spectators cannot control units, wallet, cannon, or settings
+            team_id = TEAM_CAT if raw_team == TEAM_CAT else TEAM_ENEMY
             player_name, token, deck = (
                 (self.host_name, self.host_token, self.p1_deck)
                 if team_id == TEAM_CAT else (self.guest_name, self.guest_token, self.p2_deck)
             )
             can_use_builtin = player_name == BUILTIN_PLAYER_NAME and bool(token) and player_token == token
+            if action == "TOGGLE_READY":
+                self.ready_flags[team_id] = not self.ready_flags.get(team_id, False)
+                if self.status == "READY" and self.ready_flags.get(TEAM_CAT) and self.ready_flags.get(TEAM_ENEMY):
+                    self.status = "PLAYING"
+                self.frame_cond.notify_all()
+                return True
             if action == "REMATCH":
                 if self.vs_ai:
                     self.p2_deck = self._build_diverse_ai_deck()
@@ -501,6 +627,18 @@ class BattleRoom:
                     self.frame_cond.notify_all()
                     return True
                 return False
+            if action == "UPDATE_ORBS":
+                if isinstance(payload, dict):
+                    clean_orbs = {str(k): dict(v) for k, v in payload.items() if isinstance(v, dict) and v.get("effect")}
+                    if team_id == TEAM_CAT:
+                        self.p1_talent_orbs = clean_orbs
+                    else:
+                        self.p2_talent_orbs = clean_orbs
+                    if self.sim is not None and team_id in self.sim.deployers:
+                        self.sim.deployers[team_id].talent_orbs = dict(clean_orbs)
+                    self.frame_cond.notify_all()
+                    return True
+                return False
             if action == "UPDATE_STAGE":
                 if isinstance(payload, dict):
                     changed_len = False
@@ -520,7 +658,7 @@ class BattleRoom:
                     self.frame_cond.notify_all()
                     return True
                 return False
-            if self.sim is None or self.sim.game_over:
+            if self.sim is None or self.sim.game_over or self.status != "PLAYING":
                 return False
             res = False
             if action == "SPAWN_UNIT":
@@ -532,6 +670,10 @@ class BattleRoom:
                 res = self.sim.wallets[team_id].upgrade_worker()
             elif action == "FIRE_CANNON":
                 res = self.sim.fire_cannon(team_id)
+            elif action == "TOGGLE_SNIPER":
+                cur = bool(self.sim.sniper_enabled.get(team_id, False))
+                self.sim.sniper_enabled[team_id] = not cur
+                res = True
             elif action == "SPAWN_CUSTOM":
                 if isinstance(payload, str) and payload != BUILTIN_UNIT_KEY:
                     res = self.sim.spawn_custom_unit(payload, team=team_id) is not None
@@ -743,6 +885,10 @@ class BattleRoom:
                         "scale": float(raw_sp.get("render_scale", UNIT_RENDER_SCALE)),
                         "tint": raw_sp.get("tint_rgb"),
                         "custom": bool(raw_sp.get("is_custom", False)),
+                        "conjure_ready": any(
+                            u is not None and u.is_alive and u.deck_slot_idx == idx and getattr(u, "can_conjure", False)
+                            for u in sim.units[t_id][1:]
+                        ),
                     })
                     if raw_sp.get("portrait"):
                         cards[-1]["portrait"] = raw_sp["portrait"]
@@ -760,6 +906,8 @@ class BattleRoom:
                     "castle_x": float(castle.pos_x) if castle else (700.0 if t_id == TEAM_ENEMY else float(sim.battlefield_length - 700.0)),
                     "cannon_range": float(sim.cannon_ranges.get(t_id, sim.cannon_range)),
                     "cannon_type": str(sim.cannon_types.get(t_id, "normal")),
+                    "sniper_on": bool(sim.sniper_enabled.get(t_id, False)),
+                    "sniper_cd": int(sim.sniper_cooldown.get(t_id, 0)),
                     "stats": self._serialize_team_stats(t_id),
                     "cards": cards,
                 }
@@ -785,6 +933,11 @@ class BattleRoom:
                     "0": serialize_team_hud(TEAM_CAT),
                     "1": serialize_team_hud(TEAM_ENEMY),
                 },
+                "ready": {
+                    "0": bool(self.ready_flags.get(TEAM_CAT, False)),
+                    "1": bool(self.ready_flags.get(TEAM_ENEMY, False)),
+                },
+                "chat": list(self.chat_log[-8:]),
                 "units": units_out,
                 "events": new_events,
                 "last_event_id": self.event_log_id,
@@ -866,13 +1019,16 @@ class RoomManager:
             ("fx_skill_dodge", "skill_attack_invalid.mamodel", "skill007.imgcut", "skill007.png", {"play": "skill_attack_invalid.maanim"}),
             ("fx_skill_toxic", "skill_percentage_attack.mamodel", "skill008.imgcut", "skill008.png", {"play": "skill_percentage_attack.maanim"}),
             ("fx_skill_warp", "skill_warp.mamodel", "skill002.imgcut", "skill002.png", {"enter": "skill_warp_entrance.maanim", "exit": "skill_warp_exit.maanim"}),
+            ("fx_cannon_holy", "nyankoCastle_001_05_00.mamodel", "nyankoCastle_001_05_00.imgcut", "nyankoCastle_001_05_00.png", {"play": "nyankoCastle_001_05_00.maanim"}),
+            ("fx_cannon_holy_hit", "nyankoCastle_001_05_01.mamodel", "nyankoCastle_001_05_00.imgcut", "nyankoCastle_001_05_00.png", {"play": "nyankoCastle_001_05_01.maanim"}),
+            ("fx_skill_conjure", "skill_demonsummon.mamodel", "skill017.imgcut", "skill017.png", {"play": "skill_demonsummon.maanim"}),
         ]
         for fx_code, m_fn, c_fn, p_fn, a_map in skill_fx_specs:
             r = serialize_skill_rig_to_dict(ASSET_DIR, fx_code, m_fn, c_fn, p_fn, a_map)
             if r:
                 self.rigs_cache[fx_code] = r
 
-    def create_room(self, custom_code: str = "", host_name: str = "P1 房主", vs_ai: bool = False, host_deck: Optional[List[str]] = None, cat_level: int = 30, host_talent_overrides: Optional[Dict[str, List[int]]] = None, stage_bg: str = "bg000", stage_length: int = 5200, host_cannon_type: str = "normal", host_cat_levels: Optional[Dict[str, int]] = None, rich_cat: bool = False) -> BattleRoom:
+    def create_room(self, custom_code: str = "", host_name: str = "P1 房主", vs_ai: bool = False, host_deck: Optional[List[str]] = None, cat_level: int = 30, host_talent_overrides: Optional[Dict[str, List[int]]] = None, stage_bg: str = "bg000", stage_length: int = 5200, host_cannon_type: str = "normal", host_cat_levels: Optional[Dict[str, int]] = None, rich_cat: bool = False, host_talent_orbs: Optional[Dict[str, Dict[str, Any]]] = None, sniper_cat: bool = False, require_ready: bool = False) -> BattleRoom:
         with self.lock:
             code = custom_code.strip()
             if not code:
@@ -883,7 +1039,7 @@ class RoomManager:
                         break
                 if not code:
                     code = "8888"
-            room = BattleRoom(room_code=code, host_name=host_name, vs_ai=vs_ai, host_deck=host_deck, cat_level=cat_level, host_talent_overrides=host_talent_overrides, stage_bg=stage_bg, stage_length=stage_length, host_cannon_type=host_cannon_type, host_cat_levels=host_cat_levels, rich_cat=rich_cat)
+            room = BattleRoom(room_code=code, host_name=host_name, vs_ai=vs_ai, host_deck=host_deck, cat_level=cat_level, host_talent_overrides=host_talent_overrides, stage_bg=stage_bg, stage_length=stage_length, host_cannon_type=host_cannon_type, host_cat_levels=host_cat_levels, rich_cat=rich_cat, host_talent_orbs=host_talent_orbs, sniper_cat=sniper_cat, require_ready=require_ready)
             self.rooms[code] = room
             return room
 
@@ -1067,53 +1223,8 @@ class BattleCatsWebHandler(BaseHTTPRequestHandler):
             base_cats = []
             for k in FINAL_CAT_KEYS:
                 sp = CAT_REGISTRY.get(k, {})
-                if not sp:
-                    continue
-                max_lv = int(sp.get("max_level", 50))
-                brackets = sp.get("level_brackets", [20, 20, 20, 20, 20, 20, 10, 10, 10, 10])
-                hits = sp.get("attack_hits", [])
-                max_hp = compute_ponos_level_stat(sp.get("hp", 100), max_lv, brackets)
-                if hits:
-                    max_ap = sum(compute_ponos_level_stat(h.get("damage", 1), max_lv, brackets) for h in hits)
-                else:
-                    max_ap = compute_ponos_level_stat(sp.get("attack_power", 20), max_lv, brackets)
-                base_cats.append({
-                    "key": k,
-                    "id": sp.get("id", 0),
-                    "name": sp.get("name", k),
-                    "desc": sp.get("description", ""),
-                    "cost": sp.get("cost", 50),
-                    "hp": sp.get("hp", 100),
-                    "ap": sp.get("attack_power", 20),
-                    "max_hp": max_hp,
-                    "max_ap": max_ap,
-                    "max_level": max_lv,
-                    "max_base_level": int(sp.get("max_base_level", max_lv)),
-                    "max_plus_level": int(sp.get("max_plus_level", 0)),
-                    "form": sp.get("form", "s"),
-                    "form_label": sp.get("form_label", "三階"),
-                    "attack_hits": hits,
-                    "range": sp.get("attack_range", 140),
-                    "speed": sp.get("speed", 10),
-                    "kb_count": sp.get("knockback_count", sp.get("kb_count", 3)),
-                    "level_brackets": brackets,
-                    "foreswing": sp.get("attack_windup", 10),
-                    "tba": sp.get("attack_interval", 30),
-                    "cd": sp.get("cooldown_frames", 60),
-                    "cd_frames": sp.get("cooldown_frames", 60),
-                    "target_type": sp.get("target_type", "single"),
-                    "is_area": sp.get("target_type", "single") == "area",
-                    "rig": sp.get("texture_code", "000_s"),
-                    "icon": sp.get("icon_code", "uni000_s00"),
-                    "rarity": str(sp.get("rarity", "normal")),
-                    "rarity_label": sp.get("rarity_label", "基本"),
-                    "scale": sp.get("render_scale", UNIT_RENDER_SCALE),
-                    "traits": sp.get("traits", []),
-                    "target_traits": sp.get("target_traits", []),
-                    "abilities": sp.get("abilities", {}),
-                    "talents": sp.get("talents", []),
-                    "custom": False,
-                })
+                if sp:
+                    base_cats.append(_serialize_cat_spec(k, sp))
             return self._send_json({
                 "lan_ip": get_local_ip(),
                 "public_url": PUBLIC_TUNNEL_URL,
@@ -1126,8 +1237,67 @@ class BattleCatsWebHandler(BaseHTTPRequestHandler):
                 "builtin_unit": {**BUILTIN_UNIT, "player_name": BUILTIN_PLAYER_NAME},
                 "stage_bgs": STAGE_BG_CATALOG,
                 "cannon_types": CANNON_TYPE_CATALOG,
+                "talent_orbs_catalog": TALENT_ORB_CATALOG,
                 "rooms": ROOM_MGR.list_rooms(),
             })
+
+        if path == "/api/cat_forms":
+            forms_out = []
+            seen_keys = set()
+            if "id" in qs and qs["id"][0].strip().isdigit():
+                uid = int(qs["id"][0].strip())
+                for fk in CAT_FORMS_BY_ID.get(uid, []):
+                    sp = CAT_REGISTRY.get(fk)
+                    if sp and fk not in seen_keys:
+                        seen_keys.add(fk)
+                        forms_out.append(_serialize_cat_spec(fk, sp))
+            if "keys" in qs and qs["keys"][0]:
+                for fk in [x.strip() for x in qs["keys"][0].split(",") if x.strip()]:
+                    sp = CAT_REGISTRY.get(fk)
+                    if sp and fk not in seen_keys and not sp.get("is_custom", False):
+                        seen_keys.add(fk)
+                        forms_out.append(_serialize_cat_spec(fk, sp))
+            return self._send_json({"ok": True, "forms": forms_out})
+
+        if path == "/api/combos/catalog":
+            mgr = NyancomboManager.get_instance()
+            final_by_uid = {}
+            for fk in FINAL_CAT_KEYS:
+                sp = CAT_REGISTRY.get(fk)
+                if sp and isinstance(sp.get("id"), int):
+                    final_by_uid[sp["id"]] = sp
+            combos_out = []
+            for rule in mgr.combos:
+                req_units = []
+                valid = True
+                for req_uid, req_form in rule.units:
+                    fkeys = CAT_FORMS_BY_ID.get(req_uid, [])
+                    chosen = None
+                    if fkeys and req_form < len(fkeys):
+                        chosen = CAT_REGISTRY.get(fkeys[req_form])
+                    if not chosen:
+                        chosen = final_by_uid.get(req_uid)
+                    if not chosen:
+                        valid = False
+                        break
+                    req_units.append({
+                        "key": chosen["key"],
+                        "id": req_uid,
+                        "name": chosen.get("name", chosen["key"]),
+                        "icon": chosen.get("icon_code", ""),
+                        "min_form": req_form,
+                    })
+                if valid and req_units:
+                    combos_out.append({
+                        "combo_id": rule.combo_id,
+                        "name": rule.name,
+                        "size": {0: "小", 1: "中", 2: "大"}.get(rule.size, "小"),
+                        "size_idx": rule.size,
+                        "effect_key": rule.effect_key,
+                        "magnitude": rule.magnitude,
+                        "units": req_units,
+                    })
+            return self._send_json({"ok": True, "combos": combos_out})
 
         if path == "/api/rig":
             codes = []
@@ -1213,8 +1383,11 @@ class BattleCatsWebHandler(BaseHTTPRequestHandler):
             stage_length = int(body.get("stage_length", 5200) or 5200)
             cannon_type = str(body.get("cannon_type", "normal") or "normal")
             cat_levels = body.get("cat_levels") if isinstance(body.get("cat_levels"), dict) else None
+            talent_orbs = body.get("talent_orbs") if isinstance(body.get("talent_orbs"), dict) else None
             rich_cat = bool(body.get("rich_cat", False))
-            rm = ROOM_MGR.create_room(custom_code=room_code, host_name=host_name, vs_ai=vs_ai, host_deck=deck, cat_level=cat_level, host_talent_overrides=talent_ov, stage_bg=stage_bg, stage_length=stage_length, host_cannon_type=cannon_type, host_cat_levels=cat_levels, rich_cat=rich_cat)
+            sniper_cat = bool(body.get("sniper_cat", False))
+            require_ready = bool(body.get("require_ready", False))
+            rm = ROOM_MGR.create_room(custom_code=room_code, host_name=host_name, vs_ai=vs_ai, host_deck=deck, cat_level=cat_level, host_talent_overrides=talent_ov, stage_bg=stage_bg, stage_length=stage_length, host_cannon_type=cannon_type, host_cat_levels=cat_levels, rich_cat=rich_cat, host_talent_orbs=talent_orbs, sniper_cat=sniper_cat, require_ready=require_ready)
             return self._send_json({
                 "ok": True,
                 "room_code": rm.room_code,
@@ -1236,12 +1409,26 @@ class BattleCatsWebHandler(BaseHTTPRequestHandler):
             talent_ov = body.get("talent_overrides") if isinstance(body.get("talent_overrides"), dict) else None
             cannon_type = str(body.get("cannon_type", "normal") or "normal")
             cat_levels = body.get("cat_levels") if isinstance(body.get("cat_levels"), dict) else None
-            player_token = rm.join_guest(guest_name=guest_name, guest_deck=deck, guest_talent_overrides=talent_ov, guest_cannon_type=cannon_type, guest_cat_levels=cat_levels)
+            talent_orbs = body.get("talent_orbs") if isinstance(body.get("talent_orbs"), dict) else None
+            player_token = rm.join_guest(guest_name=guest_name, guest_deck=deck, guest_talent_overrides=talent_ov, guest_cannon_type=cannon_type, guest_cat_levels=cat_levels, guest_talent_orbs=talent_orbs)
             return self._send_json({
                 "ok": True,
                 "room_code": rm.room_code,
                 "team": TEAM_ENEMY,
                 "player_token": player_token,
+                "state": rm.serialize_state(),
+            })
+
+        if path == "/api/room/spectate":
+            room_code = str(body.get("room_code", "")).strip()
+            rm = ROOM_MGR.get_room(room_code)
+            if rm is None:
+                return self._send_json({"ok": False, "error": f"找不到房號「{room_code}」"}, status=404)
+            return self._send_json({
+                "ok": True,
+                "room_code": rm.room_code,
+                "team": -1,
+                "player_token": "",
                 "state": rm.serialize_state(),
             })
 
@@ -1252,8 +1439,10 @@ class BattleCatsWebHandler(BaseHTTPRequestHandler):
                 row1 = []
                 for k in deck[:5]:
                     sp = CAT_REGISTRY.get(str(k))
-                    if sp and sp.get("unit_id") is not None:
-                        row1.append((int(sp["unit_id"]), int(sp.get("form_index", 2))))
+                    if sp and isinstance(sp.get("id"), int):
+                        tc = str(sp.get("texture_code", ""))
+                        fm_idx = 3 if "_u" in tc else (2 if "_s" in tc else (1 if "_c" in tc else 0))
+                        row1.append((int(sp["id"]), fm_idx))
                 mgr = NyancomboManager.get_instance()
                 active = mgr.evaluate_deck(row1)
                 combos = mgr.calculate_combo_effects(active).get("active_combos", [])

@@ -63,6 +63,7 @@ let CANNON_TYPES = [
   { id: "iron_wall", name: "鐵壁砲 (召喚鋼鐵盾護陣)", short: "鐵壁砲" },
   { id: "thunderbolt", name: "雷射砲 (落雷暫停 2.5 秒)", short: "雷射砲" },
   { id: "waterblast", name: "水砲 (對鋼鐵敵 30% 最大HP)", short: "水砲" },
+  { id: "holyblast", name: "天使砲 (掘出不死＋凍結＋15%最大HP)", short: "天使砲" },
   { id: "breakerblast", name: "破盾砲 (破宇宙盾／惡魔盾＋強擊退)", short: "破盾砲" },
   { id: "curseblast", name: "詛咒砲 (大範圍詛咒封印特性)", short: "詛咒砲" },
 ];
@@ -98,13 +99,38 @@ const PENDING_RIGS = new Set();
 
 // Per-unit disabled talent indices: { unitKey: [idx, ...] } (absent/empty = ALL talents ON by default)
 let TALENT_OVERRIDES = {};
+let CAT_TALENT_ORBS = {};
+let TALENT_ORBS_CATALOG = { effects: [], traits: [], grades: ["S", "A", "B"] };
+const CAT_FORMS_CACHE = new Map(); // uid -> [serialized form objects]
+const FORM_CAT_BY_KEY = new Map(); // formKey -> raw serialized cat spec
+let COMBO_CATALOG = [];
+let comboCatalogOpen = false;
+let comboCatalogQuery = "";
+let dragDeckSlotIdx = -1;
 try {
   const savedOv = localStorage.getItem("bc_talent_overrides_v1");
   if (savedOv) {
     const parsed = JSON.parse(savedOv);
     if (parsed && typeof parsed === "object") TALENT_OVERRIDES = parsed;
   }
+  const savedOrbs = localStorage.getItem("bc_talent_orbs_v1");
+  if (savedOrbs) {
+    const parsedO = JSON.parse(savedOrbs);
+    if (parsedO && typeof parsedO === "object") CAT_TALENT_ORBS = parsedO;
+  }
 } catch (_) {}
+
+function saveTalentOrbs() {
+  try {
+    localStorage.setItem("bc_talent_orbs_v1", JSON.stringify(CAT_TALENT_ORBS));
+  } catch (_) {}
+}
+
+function syncOrbsIfInRoom() {
+  if (currentRoomCode && roomState) {
+    sendRoomAction("UPDATE_ORBS", CAT_TALENT_ORBS);
+  }
+}
 
 function saveTalentOverrides() {
   try {
@@ -156,6 +182,95 @@ function onOnlyTalentedChange(checked) {
 }
 
 let _lastComboDeckKey = "";
+let _cachedActiveCombos = [];
+
+function formatComboEffectSummary(c) {
+  const ek = c.effect_key || "";
+  const mag = Number(c.magnitude || 0);
+  if (ek === "initial_money") return `+${mag} 元`;
+  if (ek === "worker_level") return `錢包 +${mag} 等`;
+  if (ek === "cooldown_reduction") return `CD -${(mag / 30).toFixed(2)}s`;
+  if (mag > 0 && mag <= 3) return `+${Math.round(mag * 100)}%`;
+  return "";
+}
+
+async function toggleComboCatalog() {
+  comboCatalogOpen = !comboCatalogOpen;
+  if (comboCatalogOpen && COMBO_CATALOG.length === 0) {
+    try {
+      const res = await fetch("/api/combos/catalog");
+      const data = await res.json();
+      if (data && data.ok && Array.isArray(data.combos)) COMBO_CATALOG = data.combos;
+    } catch (_) {}
+  }
+  renderActiveCombosUI();
+}
+
+function applyComboFromCatalog(comboId) {
+  const rule = COMBO_CATALOG.find(c => c.combo_id === comboId);
+  if (!rule || !Array.isArray(rule.units)) return;
+  const reqKeys = rule.units.map(u => u.key);
+  const reqIds = new Set(rule.units.map(u => u.id));
+  const rest = SELECTED_DECK.filter(k => {
+    const item = FORM_CAT_BY_KEY.get(k) || BASE_CATS.find(c => c.key === k);
+    return !item || !reqIds.has(item.id);
+  });
+  const missingKeys = reqKeys.filter(k => !BASE_CATS.some(c => c.key === k) && !FORM_CAT_BY_KEY.has(k));
+  if (missingKeys.length > 0) {
+    fetch(`/api/cat_forms?keys=${encodeURIComponent(missingKeys.join(","))}`)
+      .then(r => r.json())
+      .then(d => {
+        if (d && Array.isArray(d.forms)) {
+          d.forms.forEach(f => FORM_CAT_BY_KEY.set(f.key, f));
+        }
+        renderDeckSelector();
+      }).catch(() => {});
+  }
+  SELECTED_DECK = [...reqKeys, ...rest].slice(0, 10);
+  _lastComboDeckKey = "";
+  renderDeckSelector();
+  syncDeckIfInRoom();
+  showToast(`已套用聯組「${rule.name} [${rule.size}]」至上排 1～5 格！`);
+}
+
+function renderActiveCombosUI() {
+  const bar = document.getElementById("activeCombosBar");
+  if (!bar) return;
+  const combos = _cachedActiveCombos;
+  const bookIcon = renderImg015Icon([641, 237, 97, 59], 22, "貓咪聯組");
+  const badgesHtml = combos.length === 0
+    ? `<span style="color:#8ea1c4;font-size:11px;">上排 1～5 格尚未湊齊貓咪聯組</span>`
+    : combos.map(c => {
+        const val = formatComboEffectSummary(c);
+        return `<span style="display:inline-block;background:rgba(245,185,21,0.18);border:1px solid rgba(251,191,36,0.65);color:#ffe066;font-size:11px;font-weight:800;padding:2px 8px;border-radius:6px;">${c.name} [${c.size}] ${val ? `(${val})` : ""}</span>`;
+      }).join("");
+  const toggleBtn = `<button type="button" class="preset-btn" style="padding:2px 9px;font-size:11px;border-color:#fbbf24;color:#fde68a;" onclick="toggleComboCatalog()">${comboCatalogOpen ? "收起聯組圖鑑" : "聯組圖鑑一鍵套用"}</button>`;
+
+  let drawerHtml = "";
+  if (comboCatalogOpen) {
+    const q = comboCatalogQuery.trim().toLowerCase();
+    const list = COMBO_CATALOG.filter(c => !q || `${c.name} ${c.units.map(u => u.name).join(" ")}`.toLowerCase().includes(q)).slice(0, 40);
+    drawerHtml = `
+      <div class="combo-catalog-drawer">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;">
+          <strong style="font-size:12px;color:#fbbf24;">官方聯組圖鑑（共 ${COMBO_CATALOG.length} 組，點擊套用至上排第 1～5 格）</strong>
+          <input type="text" placeholder="搜尋聯組或貓咪名稱..." value="${comboCatalogQuery.replace(/"/g, "&quot;")}" oninput="comboCatalogQuery=this.value;renderActiveCombosUI();" style="width:190px;padding:3px 8px;font-size:11px;" />
+        </div>
+        ${list.map(c => `
+          <div class="combo-cat-row">
+            <div>
+              <span style="color:#ffe066;font-weight:800;">${c.name} [${c.size}]</span>
+              <span style="color:#93c5fd;margin-left:6px;">${formatComboEffectSummary(c)}</span>
+              <div style="color:#94a3b8;font-size:10px;">需要：${c.units.map(u => u.name).join(" ＋ ")}</div>
+            </div>
+            <button type="button" class="preset-btn" style="flex:0 0 auto;padding:3px 9px;font-size:11px;" onclick="applyComboFromCatalog(${c.combo_id})">套用</button>
+          </div>
+        `).join("")}
+      </div>`;
+  }
+  bar.innerHTML = `<div style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;justify-content:center;">${bookIcon}${badgesHtml}${toggleBtn}</div>${drawerHtml}`;
+}
+
 async function refreshActiveCombos() {
   const bar = document.getElementById("activeCombosBar");
   if (!bar) return;
@@ -169,15 +284,8 @@ async function refreshActiveCombos() {
       body: JSON.stringify({ deck: SELECTED_DECK.slice(0, 10) }),
     });
     const data = await res.json();
-    const combos = (data && data.combos) || [];
-    if (combos.length === 0) {
-      bar.innerHTML = `<span style="color:#6c7e9e;font-size:11px;">目前編隊未觸發貓咪聯組（可搭配同系列角色觸發）</span>`;
-    } else {
-      const bookIcon = renderImg015Icon([641, 237, 97, 59], 22, "貓咪聯組");
-      bar.innerHTML = `<span style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;justify-content:center;">${bookIcon}` + combos.map(c =>
-        `<span style="display:inline-block;background:rgba(245,185,21,0.18);border:1px solid rgba(251,191,36,0.6);color:#ffe066;font-size:11px;font-weight:800;padding:2px 8px;border-radius:6px;">${c.name} [${c.size}]</span>`
-      ).join("") + `</span>`;
-    }
+    _cachedActiveCombos = (data && data.combos) || [];
+    renderActiveCombosUI();
   } catch (_) {}
 }
 
@@ -431,6 +539,7 @@ function exportProfileJson() {
     activeSlot: activeDeckPresetSlot,
     catLevels: CAT_LEVEL_OVERRIDES,
     talents: TALENT_OVERRIDES,
+    talentOrbs: CAT_TALENT_ORBS,
     cannon: selectedCannonType,
     stageBg: selectedStageBg,
     stageLength: selectedStageLength,
@@ -469,6 +578,10 @@ function importProfileJson(inputEl) {
       if (data.talents && typeof data.talents === "object") {
         TALENT_OVERRIDES = data.talents;
         saveTalentOverrides();
+      }
+      if (data.talentOrbs && typeof data.talentOrbs === "object") {
+        CAT_TALENT_ORBS = data.talentOrbs;
+        saveTalentOrbs();
       }
       if (typeof data.cannon === "string") setSelectedCannon(data.cannon);
       if (typeof data.stageBg === "string") {
@@ -593,18 +706,59 @@ let fxShieldShatters = [];
 let fxSavageBlows = [];
 let fxZombieKills = [];
 let fxDodges = [];
+let fxConjures = [];
+let fxSniperShots = [];
+
+function toggleBattleSniper() {
+  if (!currentRoomCode) return;
+  sendRoomAction("TOGGLE_SNIPER");
+}
 let cameraShake = { timer: 0, intensity: 0, dx: 0, dy: 0 };
 let unitVisualState = new Map();
 
-// Authentic Audio Player with Zero-Allocation Audio Pooling & Throttling
+// Authentic Audio Player with Zero-Allocation Audio Pooling, Per-Cannon SFX & Volume Control
 const AUDIO = {
   enabled: true,
+  volume: (() => {
+    try {
+      const v = parseFloat(localStorage.getItem("bc_audio_vol_v1"));
+      return (!isNaN(v) && v >= 0 && v <= 1) ? v : 0.55;
+    } catch (_) { return 0.55; }
+  })(),
   pools: {},
   poolIdx: {},
   lastPlayTime: {},
   bgm: null,
+  syncVolumeUI() {
+    const sl = document.getElementById("volumeSlider");
+    if (sl) sl.value = String(Math.round(this.volume * 100));
+    const mb = document.getElementById("muteToggleBtn");
+    if (mb) mb.textContent = (!this.enabled || this.volume <= 0) ? "🔇" : "🔊";
+  },
+  setVolume(val) {
+    this.volume = Math.max(0, Math.min(1, Number(val) || 0));
+    if (this.volume > 0 && !this.enabled) this.enabled = true;
+    try { localStorage.setItem("bc_audio_vol_v1", String(this.volume)); } catch (_) {}
+    Object.values(this.pools).forEach(arr => arr.forEach(a => { a.volume = this.volume; }));
+    if (this.bgm) {
+      this.bgm.volume = this.volume * 0.62;
+      if (this.enabled && this.volume > 0 && currentRoomCode && roomState && roomState.status === "PLAYING") {
+        this.bgm.play().catch(() => {});
+      }
+    }
+    this.syncVolumeUI();
+  },
+  toggleMute() {
+    this.enabled = !this.enabled;
+    if (!this.enabled) {
+      this.stopBGM();
+    } else if (currentRoomCode && roomState && roomState.status === "PLAYING") {
+      this.playBGM("battle");
+    }
+    this.syncVolumeUI();
+  },
   playSFX(name) {
-    if (!this.enabled) return;
+    if (!this.enabled || this.volume <= 0) return;
     const now = performance.now();
     if (name === "hit" && this.lastPlayTime[name] && (now - this.lastPlayTime[name] < 50)) {
       return;
@@ -618,6 +772,14 @@ const AUDIO = {
         critical: "/audio/snd170.wav",
         knockback: "/audio/snd139.wav",
         cannon_fire: "/audio/snd065.wav",
+        cannon_normal: "/audio/snd065.wav",
+        cannon_slow: "/audio/snd190.wav",
+        cannon_iron_wall: "/audio/snd191.wav",
+        cannon_thunderbolt: "/audio/snd194.wav",
+        cannon_waterblast: "/audio/snd192.wav",
+        cannon_holyblast: "/audio/snd193.ogg",
+        cannon_breakerblast: "/audio/snd189.wav",
+        cannon_curseblast: "/audio/snd195.ogg",
         wallet_up: "/audio/snd188.wav",
         click: "/audio/snd167.wav",
         victory: "/audio/snd170.wav",
@@ -630,7 +792,7 @@ const AUDIO = {
         barrier_break: "/audio/snd188.wav",
         castle_hit: "/audio/snd169.wav"
       };
-      const src = fileMap[name];
+      const src = fileMap[name] || (name.startsWith("cannon_") ? "/audio/snd065.wav" : null);
       if (!src) return;
       if (!this.pools[name]) {
         this.pools[name] = [];
@@ -638,7 +800,7 @@ const AUDIO = {
         const poolSize = (name === "hit" || name === "click") ? 6 : 3;
         for (let i = 0; i < poolSize; i++) {
           const a = new Audio(src);
-          a.volume = 0.55;
+          a.volume = this.volume;
           this.pools[name].push(a);
         }
       }
@@ -646,21 +808,25 @@ const AUDIO = {
       const idx = this.poolIdx[name];
       this.poolIdx[name] = (idx + 1) % pool.length;
       const sound = pool[idx];
+      sound.volume = this.volume;
       sound.currentTime = 0;
       sound.play().catch(() => {});
     } catch (_) {}
   },
   playBGM(track = "battle") {
-    if (!this.enabled) return;
+    if (!this.enabled || this.volume <= 0) return;
     try {
       const trackFile = track === "boss" ? "/audio/snd062.ogg" : "/audio/snd034.ogg";
       if (!this.bgm) {
         this.bgm = new Audio(trackFile);
         this.bgm.loop = true;
-        this.bgm.volume = 0.35;
-      } else if (this.bgm.src && !this.bgm.src.endsWith(trackFile)) {
-        this.bgm.pause();
-        this.bgm.src = trackFile;
+        this.bgm.volume = this.volume * 0.62;
+      } else {
+        this.bgm.volume = this.volume * 0.62;
+        if (this.bgm.src && !this.bgm.src.endsWith(trackFile)) {
+          this.bgm.pause();
+          this.bgm.src = trackFile;
+        }
       }
       this.bgm.play().catch(() => {});
     } catch (_) {}
@@ -671,6 +837,13 @@ const AUDIO = {
     }
   }
 };
+
+function sendQuickChat(text) {
+  const clean = String(text || "").trim();
+  if (!clean || !currentRoomCode) return;
+  const pName = document.getElementById("hostPlayerName")?.value.trim() || "觀眾";
+  sendRoomAction("CHAT", { text: clean, sender: myTeam < 0 ? pName : undefined });
+}
 
 // Preload Official Textures
 const CORE_TEXTURES = {
@@ -911,6 +1084,8 @@ async function initApp() {
     const data = await res.json();
     RIGS = data.rigs || {};
     BASE_CATS = data.base_cats || [];
+    BASE_CATS.forEach(c => FORM_CAT_BY_KEY.set(c.key, c));
+    if (data.talent_orbs_catalog) TALENT_ORBS_CATALOG = data.talent_orbs_catalog;
     CUSTOM_UNITS = data.custom_units || [];
     BUILTIN_UNIT = data.builtin_unit || null;
     if (Array.isArray(data.stage_bgs) && data.stage_bgs.length > 0) STAGE_BGS = data.stage_bgs;
@@ -987,7 +1162,17 @@ async function initApp() {
       DECK_PRESET_SLOTS[activeDeckPresetSlot] = [...SELECTED_DECK];
     }
     updateDeckPresetTabsUI();
-    const catByKey = new Map(BASE_CATS.map(c => [c.key, c]));
+    const unknownDeckKeys = SELECTED_DECK.filter(k => k && typeof k === "string" && k.startsWith("cat_") && !FORM_CAT_BY_KEY.has(k));
+    if (unknownDeckKeys.length > 0) {
+      try {
+        const fRes = await fetch(`/api/cat_forms?keys=${encodeURIComponent(unknownDeckKeys.join(","))}`);
+        const fData = await fRes.json();
+        if (fData && Array.isArray(fData.forms)) {
+          fData.forms.forEach(f => FORM_CAT_BY_KEY.set(f.key, f));
+        }
+      } catch (_) {}
+    }
+    const catByKey = new Map([...BASE_CATS.map(c => [c.key, c]), ...Array.from(FORM_CAT_BY_KEY.entries())]);
     SELECTED_DECK.forEach(k => {
       const c = catByKey.get(k);
       if (c && c.icon) loadImage(`icon_${c.icon}`, unitIconUrl(c));
@@ -1017,6 +1202,7 @@ async function initApp() {
     console.error("Bootstrap error:", err);
   }
 
+  AUDIO.syncVolumeUI();
   setupBattleControls();
   requestAnimationFrame(renderLoop);
   if (new URLSearchParams(window.location.search).get("oneshot") !== "1") {
@@ -1177,6 +1363,80 @@ function applyTalentsToClientItem(item) {
   };
 }
 
+function buildScaledCatItem(c) {
+  const brackets = c.level_brackets || null;
+  const maxLv = c.max_level || 50;
+  const effLv = getEffectiveUnitLevel(c);
+  const rawHits = Array.isArray(c.attack_hits) ? c.attack_hits : [];
+  const scaledHits = rawHits.map(h => ({
+    ...h,
+    damage: computeScaledStat(h.damage || 1, effLv, brackets),
+  }));
+  const scaledAp = (effLv === maxLv && c.max_ap) ? c.max_ap : (scaledHits.length > 0
+    ? scaledHits.reduce((acc, h) => acc + h.damage, 0)
+    : computeScaledStat(c.ap || 100, effLv, brackets));
+  const scaledHp = (effLv === maxLv && c.max_hp) ? c.max_hp : computeScaledStat(c.hp || 1000, effLv, brackets);
+  const baseItem = {
+    key: c.key,
+    id: c.id,
+    name: c.name,
+    cost: c.cost,
+    base_hp: c.hp || 1000,
+    base_ap: c.ap || 100,
+    hp: scaledHp,
+    ap: scaledAp,
+    effective_level: effLv,
+    max_level: maxLv,
+    max_base_level: c.max_base_level || maxLv,
+    max_plus_level: c.max_plus_level || 0,
+    form: c.form || "s",
+    form_label: c.form_label || "三階",
+    available_forms: Array.isArray(c.available_forms) ? c.available_forms : [c.key],
+    attack_hits: scaledHits,
+    range: c.range || 140,
+    speed: c.speed || 10,
+    kb_count: c.kb_count || 3,
+    foreswing: c.foreswing || 10,
+    tba: c.tba || 30,
+    cd_frames: c.cd_frames || 60,
+    is_area: !!c.is_area,
+    rig: c.rig || "000_s",
+    icon: c.icon || "uni000_s00",
+    rarity: c.rarity || "normal",
+    rarity_label: c.rarity_label || "基本",
+    scale: c.scale || UNIT_RENDER_SCALE,
+    traits: c.traits || [],
+    target_traits: c.target_traits || [],
+    abilities: c.abilities || {},
+    talents: Array.isArray(c.talents) ? c.talents : [],
+    desc: c.desc || "",
+    custom: false,
+  };
+  let out = (Array.isArray(baseItem.talents) && baseItem.talents.length > 0)
+    ? applyTalentsToClientItem(baseItem)
+    : { ...baseItem, cost: Math.max(15, Math.round(baseItem.cost * 1.5)) };
+  const orb = getCatTalentOrb(c);
+  if (orb && orb.effect === "cost_down") {
+    const pct = { S: 0.90, A: 0.93, B: 0.95 }[String(orb.grade || "S").toUpperCase()] || 0.95;
+    out.cost = Math.max(15, Math.round(out.cost * pct));
+  }
+  return out;
+}
+
+function getCatTalentOrb(itemOrSpec) {
+  if (!itemOrSpec) return null;
+  const k = String(itemOrSpec.key || "");
+  const uid = itemOrSpec.id !== undefined ? String(itemOrSpec.id) : "";
+  return CAT_TALENT_ORBS[k] || (uid ? CAT_TALENT_ORBS[uid] : null) || null;
+}
+
+function resolveSelectableByKey(key) {
+  if (FORM_CAT_BY_KEY.has(key)) {
+    return buildScaledCatItem(FORM_CAT_BY_KEY.get(key));
+  }
+  return getAllSelectableUnits().find(u => u.key === key) || null;
+}
+
 function getAllSelectableUnits() {
   const builtin = BUILTIN_UNIT;
   const canSelectBuiltin = builtin && document.getElementById("formationPlayerName").value.trim() === builtin.player_name;
@@ -1202,57 +1462,7 @@ function getAllSelectableUnits() {
       desc: "玩家名稱符合條件時可選用的內建角色。",
       custom: true,
     }] : []),
-    ...BASE_CATS.map(c => {
-      const brackets = c.level_brackets || null;
-      const maxLv = c.max_level || 50;
-      const effLv = getEffectiveUnitLevel(c);
-      const rawHits = Array.isArray(c.attack_hits) ? c.attack_hits : [];
-      const scaledHits = rawHits.map(h => ({
-        ...h,
-        damage: computeScaledStat(h.damage || 1, effLv, brackets),
-      }));
-      const scaledAp = (effLv === maxLv && c.max_ap) ? c.max_ap : (scaledHits.length > 0
-        ? scaledHits.reduce((acc, h) => acc + h.damage, 0)
-        : computeScaledStat(c.ap || 100, effLv, brackets));
-      const scaledHp = (effLv === maxLv && c.max_hp) ? c.max_hp : computeScaledStat(c.hp || 1000, effLv, brackets);
-      const baseItem = {
-        key: c.key,
-        name: c.name,
-        cost: c.cost,
-        base_hp: c.hp || 1000,
-        base_ap: c.ap || 100,
-        hp: scaledHp,
-        ap: scaledAp,
-        effective_level: effLv,
-        max_level: maxLv,
-        max_base_level: c.max_base_level || maxLv,
-        max_plus_level: c.max_plus_level || 0,
-        form: c.form || "s",
-        form_label: c.form_label || "三階",
-        attack_hits: scaledHits,
-        range: c.range || 140,
-        speed: c.speed || 10,
-        kb_count: c.kb_count || 3,
-        foreswing: c.foreswing || 10,
-        tba: c.tba || 30,
-        cd_frames: c.cd_frames || 60,
-        is_area: !!c.is_area,
-        rig: c.rig || "000_s",
-        icon: c.icon || "uni000_s00",
-        rarity: c.rarity || "normal",
-        rarity_label: c.rarity_label || "基本",
-        scale: c.scale || UNIT_RENDER_SCALE,
-        traits: c.traits || [],
-        target_traits: c.target_traits || [],
-        abilities: c.abilities || {},
-        talents: Array.isArray(c.talents) ? c.talents : [],
-        desc: c.desc || "",
-        custom: false,
-      };
-      return (Array.isArray(baseItem.talents) && baseItem.talents.length > 0)
-        ? applyTalentsToClientItem(baseItem)
-        : { ...baseItem, cost: Math.max(15, Math.round(baseItem.cost * 1.5)) };
-    }),
+    ...BASE_CATS.map(c => buildScaledCatItem(c)),
     ...CUSTOM_UNITS.filter(cu => (cu.key || cu.id) !== builtin?.key).map(cu => ({
       key: cu.key || cu.id,
       name: cu.name,
@@ -1366,6 +1576,7 @@ function inspectCat(item) {
     badgeEl.className = `rarity-badge rarity-${item.rarity}`;
     badgeEl.textContent = item.custom ? item.rarity_label : `${item.rarity_label}・${item.form_label || "三階"}`;
   }
+  renderFormSwitcherForItem(item);
   const nameEl = document.getElementById("inspName");
   if (nameEl) nameEl.textContent = `${item.name} (${formatMaxLevelLabel(item)})`;
 
@@ -1461,12 +1672,123 @@ function inspectCat(item) {
         <div class="talent-list">${rowsHtml}</div>
       `;
     }
+    if (!item.custom && !item.portrait) {
+      talEl.innerHTML += renderTalentOrbBoxHtml(item);
+    }
   }
+}
+
+function renderFormSwitcherForItem(item) {
+  const swEl = document.getElementById("inspFormSwitcher");
+  if (!swEl) return;
+  const fKeys = (!item.custom && Array.isArray(item.available_forms)) ? item.available_forms : [];
+  if (fKeys.length <= 1) {
+    swEl.style.display = "none";
+    swEl.innerHTML = "";
+    return;
+  }
+  swEl.style.display = "flex";
+  const uid = item.id;
+  if (!CAT_FORMS_CACHE.has(uid)) {
+    swEl.innerHTML = `<span style="font-size:11px;color:#94a3b8;">載入進化形態中...</span>`;
+    fetch(`/api/cat_forms?id=${encodeURIComponent(uid)}`)
+      .then(r => r.json())
+      .then(d => {
+        if (d && d.ok && Array.isArray(d.forms)) {
+          CAT_FORMS_CACHE.set(uid, d.forms);
+          d.forms.forEach(f => FORM_CAT_BY_KEY.set(f.key, f));
+          if (inspectedItem && inspectedItem.id === uid) renderFormSwitcherForItem(inspectedItem);
+        }
+      }).catch(() => {});
+    return;
+  }
+  const forms = CAT_FORMS_CACHE.get(uid) || [];
+  swEl.innerHTML = forms.map(f => {
+    const active = f.key === item.key ? " active" : "";
+    return `<button type="button" class="form-switch-btn${active}" onclick="switchCatForm(${uid}, '${f.key}')">${f.form_label} (${f.name.slice(0, 6)})</button>`;
+  }).join("");
+}
+
+function switchCatForm(uid, targetKey) {
+  const forms = CAT_FORMS_CACHE.get(uid) || [];
+  const rawSpec = forms.find(f => f.key === targetKey) || FORM_CAT_BY_KEY.get(targetKey);
+  if (!rawSpec) return;
+  // Replace any form of the same unit ID in SELECTED_DECK so user seamlessly evolves/devolves in-place
+  const formSet = new Set(forms.map(f => f.key));
+  let replaced = false;
+  for (let i = 0; i < SELECTED_DECK.length; i++) {
+    if (formSet.has(SELECTED_DECK[i])) {
+      SELECTED_DECK[i] = targetKey;
+      replaced = true;
+    }
+  }
+  const scaled = buildScaledCatItem(rawSpec);
+  inspectCat(scaled);
+  if (replaced) {
+    _lastComboDeckKey = "";
+    renderDeckSelector();
+    syncDeckIfInRoom();
+  }
+  showToast(`已切換為 ${rawSpec.form_label}：${rawSpec.name}`);
+}
+
+function renderTalentOrbBoxHtml(item) {
+  const cur = getCatTalentOrb(item);
+  const effOpts = (TALENT_ORBS_CATALOG.effects || []).map(e =>
+    `<option value="${e.id}" ${cur && cur.effect === e.id ? "selected" : ""}>${e.name}</option>`
+  ).join("");
+  const trOpts = (TALENT_ORBS_CATALOG.traits || []).map(t =>
+    `<option value="${t.id}" ${cur && cur.trait === t.id ? "selected" : ""}>${t.name}</option>`
+  ).join("");
+  const grOpts = (TALENT_ORBS_CATALOG.grades || ["S", "A", "B"]).map(g =>
+    `<option value="${g}" ${cur && cur.grade === g ? "selected" : ""}>階級 ${g}</option>`
+  ).join("");
+  const uidKey = item.id !== undefined ? String(item.id) : item.key;
+  const curBadge = cur
+    ? `<span style="color:#c084fc;font-weight:800;">已裝備：${cur.grade} 級</span>`
+    : `<span style="color:#64748b;">未裝備</span>`;
+  return `
+    <div class="orb-box">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:5px;">
+        <span style="font-size:12px;font-weight:800;color:#e9d5ff;">💎 本能玉裝備 (${curBadge})</span>
+        ${cur ? `<button type="button" class="preset-btn" style="padding:1px 7px;font-size:10px;border-color:#c0392b;color:#fca5a5;" onclick="clearUnitOrb('${uidKey}')">卸下</button>` : ""}
+      </div>
+      <div style="display:flex;gap:4px;flex-wrap:wrap;align-items:center;">
+        <select id="orbEffSel" style="flex:2;min-width:120px;padding:3px 6px;font-size:11px;">${effOpts}</select>
+        <select id="orbTraitSel" style="flex:1;min-width:75px;padding:3px 6px;font-size:11px;">${trOpts}</select>
+        <select id="orbGradeSel" style="width:70px;padding:3px 6px;font-size:11px;">${grOpts}</select>
+        <button type="button" class="preset-btn" style="padding:3px 9px;font-size:11px;border-color:#a855f7;color:#e9d5ff;" onclick="equipUnitOrb('${uidKey}')">套用</button>
+      </div>
+    </div>`;
+}
+
+function equipUnitOrb(uidKey) {
+  const eff = document.getElementById("orbEffSel")?.value || "atk_up";
+  const trait = document.getElementById("orbTraitSel")?.value || "red";
+  const grade = document.getElementById("orbGradeSel")?.value || "S";
+  CAT_TALENT_ORBS[String(uidKey)] = { effect: eff, trait, grade };
+  saveTalentOrbs();
+  syncOrbsIfInRoom();
+  renderDeckSelector();
+  if (inspectedItem) inspectCat(resolveSelectableByKey(inspectedItem.key) || inspectedItem);
+  showToast(`已裝備 ${grade} 級本能玉！`);
+}
+
+function clearUnitOrb(uidKey) {
+  delete CAT_TALENT_ORBS[String(uidKey)];
+  saveTalentOrbs();
+  syncOrbsIfInRoom();
+  renderDeckSelector();
+  if (inspectedItem) inspectCat(resolveSelectableByKey(inspectedItem.key) || inspectedItem);
+  showToast("已卸下本能玉");
 }
 
 function applyDeckPreset(mode) {
   const allItems = getAllSelectableUnits();
   const byKey = new Map(allItems.map(i => [i.key, i]));
+  FORM_CAT_BY_KEY.forEach((rawSpec, fk) => {
+    if (!byKey.has(fk)) byKey.set(fk, buildScaledCatItem(rawSpec));
+  });
   let keys = [];
   if (mode === "balanced" || mode === "all_star") {
     keys = [
@@ -1537,34 +1859,72 @@ function renderDeckSelector() {
       const k = SELECTED_DECK[i];
       const item = k ? byKey.get(k) : null;
       const slotDiv = document.createElement("div");
+      slotDiv.ondragover = e => {
+        if (dragDeckSlotIdx < 0) return;
+        e.preventDefault();
+        slotDiv.classList.add("drag-over");
+      };
+      slotDiv.ondragleave = () => slotDiv.classList.remove("drag-over");
+      slotDiv.ondrop = e => {
+        e.preventDefault();
+        slotDiv.classList.remove("drag-over");
+        if (dragDeckSlotIdx < 0 || dragDeckSlotIdx === i || dragDeckSlotIdx >= SELECTED_DECK.length) return;
+        const moving = SELECTED_DECK[dragDeckSlotIdx];
+        if (i < SELECTED_DECK.length) {
+          SELECTED_DECK[dragDeckSlotIdx] = SELECTED_DECK[i];
+          SELECTED_DECK[i] = moving;
+        } else {
+          SELECTED_DECK.splice(dragDeckSlotIdx, 1);
+          SELECTED_DECK.push(moving);
+        }
+        dragDeckSlotIdx = -1;
+        _lastComboDeckKey = "";
+        renderDeckSelector();
+        syncDeckIfInRoom();
+      };
+
       if (item) {
         slotDiv.className = "formation-slot-card filled";
+        slotDiv.draggable = true;
+        slotDiv.ondragstart = e => {
+          dragDeckSlotIdx = i;
+          slotDiv.classList.add("dragging");
+          if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
+        };
+        slotDiv.ondragend = () => {
+          dragDeckSlotIdx = -1;
+          slotDiv.classList.remove("dragging");
+        };
         const iconUrl = unitIconUrl(item);
         const iconHtml = iconUrl
           ? `<img class="slot-icon-img${item.portrait ? " builtin-portrait" : ""}" src="${iconUrl}" alt="${item.name}">`
           : `<div style="height:48px;display:flex;align-items:center;justify-content:center;color:#ff9ff3;font-weight:900;font-size:13px;">★ 自製</div>`;
         slotDiv.innerHTML = `
           <span class="slot-hotkey">${hotkeys[i]}</span>
-          <span class="slot-remove" title="點擊從編隊移除">✕</span>
+          <span class="slot-remove" title="移除此格角色">✕</span>
           ${iconHtml}
           <div class="slot-name"><span class="rarity-badge rarity-${item.rarity}" style="font-size:9px;padding:0 4px;margin-right:3px;">${item.rarity_label}</span>${item.name}</div>
           <div class="slot-cost">${item.cost} 元</div>
         `;
-        slotDiv.onclick = () => {
-          inspectCat(item);
-          if (SELECTED_DECK.length <= 1) {
-            showToast("出陣牌組至少需保留 1 隻角色！");
-            return;
-          }
-          SELECTED_DECK.splice(i, 1);
-          renderDeckSelector();
-          syncDeckIfInRoom();
-        };
+        const remEl = slotDiv.querySelector(".slot-remove");
+        if (remEl) {
+          remEl.onclick = ev => {
+            ev.stopPropagation();
+            if (SELECTED_DECK.length <= 1) {
+              showToast("出陣牌組至少需保留 1 隻角色！");
+              return;
+            }
+            SELECTED_DECK.splice(i, 1);
+            renderDeckSelector();
+            syncDeckIfInRoom();
+          };
+        }
+        slotDiv.onclick = () => inspectCat(item);
       } else {
         slotDiv.className = "formation-slot-card";
         slotDiv.innerHTML = `
           <span class="slot-hotkey">${hotkeys[i]}</span>
-          <div style="color:#657794;font-size:12px;font-weight:700;text-align:center;">空位 Slot ${i + 1}<br><span style="font-size:10px;color:#4a5a75;">點擊下方角色加入</span></div>
+          <div style="color:#657794;font-size:12px;font-weight:700;text-align:center;">空位 Slot ${i + 1}<br><span style="font-size:10px;color:#4a5a75;">拖曳或點擊下方加入</span></div>
         `;
       }
       trayEl.appendChild(slotDiv);
@@ -1637,8 +1997,15 @@ function renderDeckSelector() {
 
     filtered.forEach(item => {
       const card = document.createElement("div");
-      const slotIdx = SELECTED_DECK.indexOf(item.key);
-      const isSel = slotIdx >= 0;
+      const activeKeyForUnit = SELECTED_DECK.find(dk => {
+        if (dk === item.key) return true;
+        const spec = FORM_CAT_BY_KEY.get(dk);
+        return spec && item.id !== undefined && spec.id === item.id;
+      }) || "";
+      const isSel = !!activeKeyForUnit;
+      if (activeKeyForUnit && activeKeyForUnit !== item.key && FORM_CAT_BY_KEY.has(activeKeyForUnit)) {
+        item = buildScaledCatItem(FORM_CAT_BY_KEY.get(activeKeyForUnit));
+      }
       card.className = "unit-chip" + (isSel ? " selected" : "");
       const iconUrl = unitIconUrl(item);
       const iconHtml = iconUrl
@@ -1876,7 +2243,10 @@ function renderRoomListUI(rooms) {
         <span class="code-pill">房號 ${r.room_code}</span>
         <span style="font-size:13px;color:#c5d4eb;margin-left:10px;">房主: ${r.host_name} ｜ ${statusLabel}</span>
       </div>
-      <button onclick="joinRoomDirect('${r.room_code}')">加入此房號</button>
+      <div style="display:flex;gap:6px;">
+        <button onclick="joinRoomDirect('${r.room_code}')">加入此房號</button>
+        <button style="background:#334155;color:#e2e8f0;border:1px solid #475569;" onclick="spectateRoom('${r.room_code}')">觀戰</button>
+      </div>
     `;
     el.appendChild(div);
   });
@@ -1893,14 +2263,17 @@ async function createRoom(vsAi = false) {
         player_name: playerName,
         room_code: customCode,
         vs_ai: vsAi,
+        require_ready: !vsAi,
         deck: deckForPlayer(playerName),
         cat_level: selectedCatLevel,
         cat_levels: CAT_LEVEL_OVERRIDES,
         stage_bg: selectedStageBg,
         stage_length: selectedStageLength,
         rich_cat: !!(document.getElementById("richCatCheckbox") && document.getElementById("richCatCheckbox").checked),
+        sniper_cat: !!(document.getElementById("sniperCatCheckbox") && document.getElementById("sniperCatCheckbox").checked),
         cannon_type: selectedCannonType,
         talent_overrides: TALENT_OVERRIDES,
+        talent_orbs: CAT_TALENT_ORBS,
         custom_units: CUSTOM_UNITS,
       }),
     });
@@ -1936,6 +2309,7 @@ async function joinRoomDirect(code) {
         cat_levels: CAT_LEVEL_OVERRIDES,
         cannon_type: selectedCannonType,
         talent_overrides: TALENT_OVERRIDES,
+        talent_orbs: CAT_TALENT_ORBS,
         custom_units: CUSTOM_UNITS,
       }),
     });
@@ -1948,6 +2322,25 @@ async function joinRoomDirect(code) {
     showToast(`成功加入房號【${data.room_code}】！你操作左側主堡 (P2)！`);
   } catch (err) {
     showToast("加入房間失敗: " + err.message);
+  }
+}
+
+async function spectateRoom(code) {
+  try {
+    const res = await fetch("/api/room/spectate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ room_code: code }),
+    });
+    const data = await res.json();
+    if (!data.ok) {
+      showToast(data.error || `找不到房號 ${code}`);
+      return;
+    }
+    enterBattleRoom(data.room_code, -1, data.state, "");
+    showToast(`已進入房號【${data.room_code}】觀戰視角！`);
+  } catch (err) {
+    showToast("觀戰失敗: " + err.message);
   }
 }
 
@@ -1974,6 +2367,8 @@ function enterBattleRoom(roomCode, team, initialState, token = "") {
   fxSavageBlows = [];
   fxZombieKills = [];
   fxDodges = [];
+  fxConjures = [];
+  fxSniperShots = [];
   cameraShake = { timer: 0, intensity: 0, dx: 0, dy: 0 };
 
   // Position camera near our own castle initially at native 2-row 0.8897 zoom
@@ -2094,18 +2489,29 @@ function onReceiveRoomState(st) {
 
   const statusEl = document.getElementById("battleStatusText");
   if (statusEl) {
-    const roleStr = myTeam === TEAM_CAT ? "你操作：右側貓咪主堡 (P1)" : "你操作：左側主堡 (P2)";
+    const roleStr = myTeam < 0 ? "觀戰視角 (Spectator)" : (myTeam === TEAM_CAT ? "你操作：右側貓咪主堡 (P1)" : "你操作：左側主堡 (P2)");
     if (st.status === "WAITING") {
       statusEl.textContent = `等待朋友輸入房號【${st.room_code}】加入中... (${roleStr})`;
       statusEl.style.color = "#ffe680";
+    } else if (st.status === "READY") {
+      statusEl.textContent = `雙人就緒確認中：${st.host_name} vs ${st.guest_name} ｜ ${roleStr}`;
+      statusEl.style.color = "#7dd3fc";
     } else if (st.status === "PLAYING") {
       statusEl.textContent = `${st.host_name} vs ${st.guest_name} ｜ ${roleStr}`;
       statusEl.style.color = "#82e0aa";
     } else if (st.status === "FINISHED") {
-      const winText = st.winner === myTeam ? "勝利 VICTORY!" : "敗北 DEFEAT!";
+      const winText = myTeam < 0 ? (st.winner === TEAM_CAT ? `${st.host_name} 獲勝` : `${st.guest_name} 獲勝`) : (st.winner === myTeam ? "勝利 VICTORY!" : "敗北 DEFEAT!");
       statusEl.textContent = `對戰結束：${winText}（可點擊右側「重新開局」）`;
       statusEl.style.color = "#ffcc33";
     }
+  }
+
+  const sniperBtn = document.getElementById("sniperToggleBtn");
+  if (sniperBtn && st.teams && st.teams[String(myTeam)]) {
+    const sOn = !!st.teams[String(myTeam)].sniper_on;
+    sniperBtn.textContent = sOn ? "狙擊手：開" : "狙擊手：關";
+    sniperBtn.style.borderColor = sOn ? "#38bdf8" : "";
+    sniperBtn.style.color = sOn ? "#7dd3fc" : "";
   }
 
   // Process newly arrived combat visual events
@@ -2189,6 +2595,7 @@ function onReceiveRoomState(st) {
           age: 0,
           maxLife: 45,
         });
+        AUDIO.playSFX(`cannon_${ev.cannon_type || "normal"}`);
       } else if (ev.type === "wave_proc" || ev.type === "wave_attack") {
         const dir = ev.direction || (ev.end_x !== undefined && ev.start_x !== undefined ? (ev.end_x < ev.start_x ? -1 : 1) : -1);
         fxWaves.push({
@@ -2315,6 +2722,23 @@ function onReceiveRoomState(st) {
           age: 0,
           maxLife: 22,
         });
+      } else if (ev.type === "conjure_spirit") {
+        fxConjures.push({
+          x: ev.x,
+          team: ev.team || 0,
+          age: 0,
+          maxLife: 36,
+        });
+        AUDIO.playSFX("cannon_fire");
+      } else if (ev.type === "sniper_shot") {
+        fxSniperShots.push({
+          fromX: ev.from_x,
+          toX: ev.to_x,
+          team: ev.team || 0,
+          age: 0,
+          maxLife: 18,
+        });
+        AUDIO.playSFX("hit");
       } else if (ev.type === "game_over") {
         AUDIO.stopBGM();
         if (ev.winner === myTeam) AUDIO.playSFX("victory");
@@ -2796,8 +3220,8 @@ function renderBattleScene() {
 
   const ratio1 = team1 ? Math.min(1, team1.cannon_charge / Math.max(1, team1.cannon_max)) : 0;
   const ratio0 = team0 ? Math.min(1, team0.cannon_charge / Math.max(1, team0.cannon_max)) : 0;
-  const topY1 = drawModularCatCastle(ctx, leftCastleX, true, team1 ? team1.cannon_anim : 0, ratio1, unitScale);
-  const topY0 = drawModularCatCastle(ctx, rightCastleX, false, team0 ? team0.cannon_anim : 0, ratio0, unitScale);
+  const topY1 = drawModularCatCastle(ctx, leftCastleX, true, team1 ? team1.cannon_anim : 0, ratio1, unitScale, team1 ? team1.cannon_type : "normal");
+  const topY0 = drawModularCatCastle(ctx, rightCastleX, false, team0 ? team0.cannon_anim : 0, ratio0, unitScale, team0 ? team0.cannon_type : "normal");
 
   // Official Castle HP Digits (img001_tw.png cuts, NO synthetic green health bar; skip when castle is off-screen)
   if (team1 && leftCastleX > -120 && leftCastleX < SCREEN_W + 120) {
@@ -2808,7 +3232,7 @@ function renderBattleScene() {
   }
 
   // 3. Cat Cannon Range Line & Icon on Battlefield when Local Player's Cannon is 100% Ready
-  const myHud = st && st.teams && st.teams[String(myTeam)];
+  const myHud = st && st.teams && st.teams[myTeam < 0 ? "0" : String(myTeam)];
   if (myHud && myHud.cannon_charge >= myHud.cannon_max && IMAGES.img002 && IMAGES.img002.complete) {
     const cRange = (myHud && myHud.cannon_range) || (st && st.cannon_range) || 588.75;
     const rangeWorldX = myTeam === TEAM_CAT
@@ -2982,10 +3406,25 @@ function renderBattleScene() {
   renderTopHud(ctx, st);
 }
 
-function drawModularCatCastle(ctx, sx, isLeftTeam, cannonAnim, cannonRatio = 0, unitScale = UNIT_RENDER_SCALE * battleZoom) {
-  const baseImg = IMAGES.castle_base;
-  const turretImg = IMAGES.castle_turret;
-  const plaqueImg = IMAGES.castle_plaque;
+const CANNON_TYPE_TO_CASTLE_CODE = {
+  normal: "00",
+  slow: "01",
+  iron_wall: "02",
+  thunderbolt: "03",
+  waterblast: "04",
+  holyblast: "05",
+  breakerblast: "06",
+  curseblast: "07",
+};
+
+function drawModularCatCastle(ctx, sx, isLeftTeam, cannonAnim, cannonRatio = 0, unitScale = UNIT_RENDER_SCALE * battleZoom, cannonType = "normal") {
+  const cCode = CANNON_TYPE_TO_CASTLE_CODE[cannonType] || "00";
+  const baseCand = cCode === "00" ? IMAGES.castle_base : loadImage(`castle_base_${cCode}`, `/assets/nyankoCastle_003_${cCode}.png`);
+  const turretCand = cCode === "00" ? IMAGES.castle_turret : loadImage(`castle_turret_${cCode}`, `/assets/nyankoCastle_000_${cCode}.png`);
+  const plaqueCand = cCode === "00" ? IMAGES.castle_plaque : loadImage(`castle_plaque_${cCode}`, `/assets/nyankoCastle_002_${cCode}.png`);
+  const baseImg = (baseCand && baseCand.complete && baseCand.naturalWidth > 0) ? baseCand : IMAGES.castle_base;
+  const turretImg = (turretCand && turretCand.complete && turretCand.naturalWidth > 0) ? turretCand : IMAGES.castle_turret;
+  const plaqueImg = (plaqueCand && plaqueCand.complete && plaqueCand.naturalWidth > 0) ? plaqueCand : IMAGES.castle_plaque;
   const beamImg = IMAGES.castle_beam;
 
   // Native 0x4ae8dc..0x4aea14: Cat Castle draws at 1.27x of uniform unitScale,
@@ -3134,6 +3573,14 @@ function advanceClientFX30Fps() {
     fxDodges[i].age++;
     if (fxDodges[i].age >= fxDodges[i].maxLife) fxDodges.splice(i, 1);
   }
+  for (let i = fxConjures.length - 1; i >= 0; i--) {
+    fxConjures[i].age++;
+    if (fxConjures[i].age >= fxConjures[i].maxLife) fxConjures.splice(i, 1);
+  }
+  for (let i = fxSniperShots.length - 1; i >= 0; i--) {
+    fxSniperShots[i].age++;
+    if (fxSniperShots[i].age >= fxSniperShots[i].maxLife) fxSniperShots.splice(i, 1);
+  }
   if (cameraShake.timer > 0) {
     cameraShake.timer--;
     const decay = cameraShake.timer / 20.0;
@@ -3211,6 +3658,28 @@ function renderCombatFX(ctx, worldToScreenX, worldScale = BATTLE_WORLD_SCALE, un
     const castleCenterX = isLeft ? (cSx - cw * 0.36) : (cSx + cw * 0.36);
     const muzzleX = isLeft ? (castleCenterX + 38 * cs) : (castleCenterX - 38 * cs);
     const muzzleY = GROUND_Y - 128 * cs;
+
+    // 2a0. Holyblast Cannon (Official nyankoCastle_001_05_00 holy beam + 05_01 purifying burst)
+    if (ctype === "holyblast") {
+      const distH = Math.abs(cb.endX - cb.startX);
+      const dirH = cb.endX < cb.startX ? -1 : 1;
+      const cntH = Math.max(1, Math.min(10, Math.round(distH / 145.0) + 1));
+      for (let p = 0; p < cntH; p++) {
+        const trig = Math.floor((p / Math.max(1, cntH - 1)) * 12);
+        const lAge = cb.age - trig;
+        const frac = cntH === 1 ? 0 : p / (cntH - 1);
+        const psx = worldToScreenX(cb.startX + dirH * distH * frac);
+        if (psx >= -200 && psx <= SCREEN_W + 200) {
+          if (lAge >= 0 && lAge < 30 && RIGS["fx_cannon_holy"]) {
+            renderSkeletalRig(ctx, "fx_cannon_holy", "play", lAge, psx, GROUND_Y + 4 * zScale, unitScale * 0.72, isLeft);
+          }
+          if (lAge >= 2 && lAge < 32 && RIGS["fx_cannon_holy_hit"]) {
+            renderSkeletalRig(ctx, "fx_cannon_holy_hit", "play", lAge - 2, psx, GROUND_Y + 4 * zScale, unitScale * 0.72, isLeft);
+          }
+        }
+      }
+      continue;
+    }
 
     // 2a. Thunderbolt Cannon (Official nyankoCastle_001_03_00 sky lightning + 03_01 ground shockwave)
     if (ctype === "thunderbolt") {
@@ -3613,6 +4082,47 @@ function renderCombatFX(ctx, worldToScreenX, worldScale = BATTLE_WORLD_SCALE, un
       renderSkeletalRig(ctx, "fx_skill_dodge", "play", dg.age, sx, GROUND_Y - 16 * zScale, unitScale * 0.68, dg.team === TEAM_ENEMY);
     }
   }
+
+  // 15. Conjure / Spirit Summon Burst (Official PONOS skill_demonsummon skeletal rig)
+  for (let i = fxConjures.length - 1; i >= 0; i--) {
+    const cj = fxConjures[i];
+    const sx = worldToScreenX(cj.x);
+    if (sx < -280 || sx > SCREEN_W + 280) continue;
+    if (RIGS["fx_skill_conjure"]) {
+      renderSkeletalRig(ctx, "fx_skill_conjure", "play", cj.age, sx, GROUND_Y + 2 * zScale, unitScale * 0.85, cj.team === TEAM_ENEMY);
+    }
+  }
+
+  // 16. Sniper the Cat Shot Tracer + Crosshair Impact
+  for (let i = fxSniperShots.length - 1; i >= 0; i--) {
+    const sn = fxSniperShots[i];
+    const fx = worldToScreenX(sn.fromX);
+    const tx = worldToScreenX(sn.toX);
+    const ty = GROUND_Y - 46 * zScale;
+    const fy = GROUND_Y - 115 * zScale;
+    const alpha = Math.max(0, 1 - sn.age / sn.maxLife);
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    if (sn.age <= 6) {
+      ctx.strokeStyle = "#fde047";
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(fx, fy);
+      ctx.lineTo(tx, ty);
+      ctx.stroke();
+    }
+    const cr = (14 + sn.age * 1.4) * zScale;
+    ctx.strokeStyle = "#38bdf8";
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.arc(tx, ty, cr, 0, Math.PI * 2);
+    ctx.moveTo(tx - cr * 1.35, ty);
+    ctx.lineTo(tx + cr * 1.35, ty);
+    ctx.moveTo(tx, ty - cr * 1.35);
+    ctx.lineTo(tx, ty + cr * 1.35);
+    ctx.stroke();
+    ctx.restore();
+  }
 }
 
 function drawWorkerCostLeft(ctx, costVal, startX, y, isBright) {
@@ -3857,8 +4367,20 @@ function renderDeployBar(ctx, myHud) {
           ctx.strokeRect(cx + cw - 56, cy + ch - 23, 53, 20);
         }
 
-        // Dim card when on cooldown or insufficient money (portrait remains clearly visible)
-        if (!canBuy) {
+        // Dim card when on cooldown or insufficient money (skip dim if Conjure Spirit is ready!)
+        if (card.conjure_ready) {
+          ctx.save();
+          ctx.strokeStyle = "#22d3ee";
+          ctx.lineWidth = 3;
+          ctx.strokeRect(cx + 1, cy + 1, cw - 2, ch - 2);
+          ctx.fillStyle = "rgba(14, 116, 144, 0.90)";
+          ctx.fillRect(cx + 4, cy + 4, cw - 8, 17);
+          ctx.font = "900 11px Microsoft JhengHei, sans-serif";
+          ctx.textAlign = "center";
+          ctx.fillStyle = "#e0f2fe";
+          ctx.fillText("★ 召喚精靈", cx + cw / 2, cy + 16);
+          ctx.restore();
+        } else if (!canBuy) {
           ctx.fillStyle = "rgba(0, 0, 0, 0.50)";
           ctx.fillRect(cx + 2, cy + 2, cw - 4, ch - 4);
         }
@@ -3903,6 +4425,7 @@ function renderDeployBar(ctx, myHud) {
     iron_wall: { accent: "#94a3b8", glow: "rgba(148, 163, 184, 0.32)" },
     thunderbolt: { accent: "#facc15", glow: "rgba(250, 204, 21, 0.32)" },
     waterblast: { accent: "#22d3ee", glow: "rgba(34, 211, 238, 0.32)" },
+    holyblast: { accent: "#fde047", glow: "rgba(253, 224, 71, 0.34)" },
     breakerblast: { accent: "#fb923c", glow: "rgba(251, 146, 60, 0.32)" },
     curseblast: { accent: "#c084fc", glow: "rgba(192, 132, 252, 0.32)" },
   }[cTypeId] || { accent: "#fbbf24", glow: "rgba(251, 191, 36, 0.28)" };
@@ -3958,8 +4481,9 @@ function team1CastleX(st, stageLen) {
 
 function renderTopHud(ctx, st) {
   if (!st || !st.teams) return;
-  const myHud = st.teams[String(myTeam)];
-  const oppTeam = myTeam === TEAM_CAT ? TEAM_ENEMY : TEAM_CAT;
+  const isSpec = myTeam < 0;
+  const myHud = st.teams[isSpec ? "0" : String(myTeam)];
+  const oppTeam = isSpec ? TEAM_ENEMY : (myTeam === TEAM_CAT ? TEAM_ENEMY : TEAM_CAT);
   const oppHud = st.teams[String(oppTeam)];
 
   // 1. Official Top-Left Pause Button (img002_tw.png 519, 256, 58, 58)
@@ -3973,7 +4497,8 @@ function renderTopHud(ctx, st) {
   }
 
   // 3. Compact PvP Room & Opponent Status Pill next to Top-Left Pause Button
-  const pillTxt = `【房號 ${st.room_code}】${myTeam === TEAM_CAT ? "P1 右側主堡" : "P2 左側主堡"} ｜ 對手錢包 Lv.${oppHud ? oppHud.worker_lv : 1} (${oppHud ? oppHud.money : 0}元)`;
+  const roleTag = isSpec ? "觀戰視角" : (myTeam === TEAM_CAT ? "P1 右側主堡" : "P2 左側主堡");
+  const pillTxt = `【房號 ${st.room_code}】${roleTag} ｜ 對手錢包 Lv.${oppHud ? oppHud.worker_lv : 1} (${oppHud ? oppHud.money : 0}元)`;
   ctx.font = "700 13px Microsoft JhengHei, sans-serif";
   const tw = ctx.measureText(pillTxt).width;
   ctx.fillStyle = "rgba(18, 22, 32, 0.78)";
@@ -4026,8 +4551,65 @@ function renderTopHud(ctx, st) {
   }
   ctx.restore();
 
-  // Waiting / Victory Banner Overlay on Canvas
-  if (st.status === "WAITING") {
+  // Live Room Chat / Emote Pills (Top-Left under Room Pill)
+  if (Array.isArray(st.chat) && st.chat.length > 0) {
+    const recentChat = st.chat.slice(-3);
+    ctx.save();
+    ctx.font = "700 12px Microsoft JhengHei, sans-serif";
+    ctx.textAlign = "left";
+    recentChat.forEach((msg, idx) => {
+      const cy = 56 + idx * 24;
+      const line = `${msg.sender || "玩家"}：${msg.text || ""}`;
+      const lw = ctx.measureText(line).width;
+      ctx.fillStyle = "rgba(10, 15, 28, 0.78)";
+      ctx.fillRect(84, cy, lw + 18, 20);
+      ctx.strokeStyle = msg.team === TEAM_CAT ? "rgba(56, 189, 248, 0.7)" : (msg.team === TEAM_ENEMY ? "rgba(251, 113, 133, 0.7)" : "rgba(251, 191, 36, 0.7)");
+      ctx.lineWidth = 1.2;
+      ctx.strokeRect(84, cy, lw + 18, 20);
+      ctx.fillStyle = msg.team === TEAM_CAT ? "#7dd3fc" : (msg.team === TEAM_ENEMY ? "#fda4af" : "#fde68a");
+      ctx.fillText(line, 93, cy + 14);
+    });
+    ctx.restore();
+  }
+
+  // Waiting / 2P Ready Check / Victory Banner Overlay on Canvas
+  if (st.status === "READY") {
+    const r0 = !!(st.ready && st.ready["0"]);
+    const r1 = !!(st.ready && st.ready["1"]);
+    const px = SCREEN_W / 2 - 270, py = 128, pw = 540, ph = 225;
+    ctx.save();
+    ctx.fillStyle = "rgba(10, 14, 26, 0.88)";
+    ctx.fillRect(px, py, pw, ph);
+    ctx.strokeStyle = "#fbbf24";
+    ctx.lineWidth = 3;
+    ctx.strokeRect(px, py, pw, ph);
+    ctx.textAlign = "center";
+    ctx.font = "900 24px Microsoft JhengHei, sans-serif";
+    ctx.fillStyle = "#fbbf24";
+    ctx.fillText(`房號 ${st.room_code} — 雙人對戰就緒確認`, SCREEN_W / 2, py + 42);
+    ctx.font = "800 15px Microsoft JhengHei, sans-serif";
+    ctx.fillStyle = r0 ? "#4ade80" : "#e2e8f0";
+    ctx.fillText(`右側主堡 P1 (${st.host_name})：${r0 ? "✅ 已就緒" : "⏳ 準備中..."}`, SCREEN_W / 2, py + 84);
+    ctx.fillStyle = r1 ? "#4ade80" : "#e2e8f0";
+    ctx.fillText(`左側主堡 P2 (${st.guest_name})：${r1 ? "✅ 已就緒" : "⏳ 準備中..."}`, SCREEN_W / 2, py + 114);
+    if (!isSpec) {
+      const myReady = !!(st.ready && st.ready[String(myTeam)]);
+      const bx = SCREEN_W / 2 - 115, by = py + 148, bw = 230, bh = 44;
+      ctx.fillStyle = myReady ? "#334155" : "#d97706";
+      ctx.fillRect(bx, by, bw, bh);
+      ctx.strokeStyle = "#fde68a";
+      ctx.lineWidth = 2;
+      ctx.strokeRect(bx, by, bw, bh);
+      ctx.fillStyle = "#fff";
+      ctx.font = "900 17px Microsoft JhengHei, sans-serif";
+      ctx.fillText(myReady ? "取消準備 (等待對手)" : "✅ 準備完成 (READY)", SCREEN_W / 2, by + 28);
+    } else {
+      ctx.fillStyle = "#94a3b8";
+      ctx.font = "700 14px Microsoft JhengHei, sans-serif";
+      ctx.fillText("觀戰中：等待雙方玩家點擊準備開始...", SCREEN_W / 2, py + 168);
+    }
+    ctx.restore();
+  } else if (st.status === "WAITING") {
     ctx.fillStyle = "rgba(10, 14, 24, 0.72)";
     ctx.fillRect(SCREEN_W / 2 - 290, 160, 580, 130);
     ctx.strokeStyle = "#ffcc33";
@@ -4175,18 +4757,17 @@ function setupBattleControls() {
   const canvas = document.getElementById("battleCanvas");
   if (!canvas) return;
 
-  canvas.addEventListener("mousedown", e => {
-    const rect = canvas.getBoundingClientRect();
-    const mx = ((e.clientX - rect.left) / rect.width) * SCREEN_W;
-    const my = ((e.clientY - rect.top) / rect.height) * SCREEN_H;
-
-    if (roomState && roomState.game_over && mx >= (SCREEN_W / 2 - 115) && mx <= (SCREEN_W / 2 + 115) && my >= 362 && my <= 404) {
-      triggerRematch();
-      return;
+  function handleCanvasTap(mx, my, allowPanStart = true) {
+    if (roomState && roomState.status === "READY" && myTeam >= 0 && mx >= (SCREEN_W / 2 - 115) && mx <= (SCREEN_W / 2 + 115) && my >= 276 && my <= 320) {
+      sendRoomAction("TOGGLE_READY");
+      return true;
     }
-
+    if (roomState && roomState.game_over && myTeam >= 0 && mx >= (SCREEN_W / 2 - 115) && mx <= (SCREEN_W / 2 + 115) && my >= 362 && my <= 404) {
+      triggerRematch();
+      return true;
+    }
     if (my >= 522) {
-      // Deploy Bar Clicks (Worker Cat, 10-Card 2-Row Formation Grid, Cat Cannon)
+      if (myTeam < 0) return true;
       if (mx >= 8 && mx <= 226 && my >= 584 && my <= 720) {
         sendRoomAction("UPGRADE_WORKER");
       } else if (mx >= 1096 && mx <= 1264 && my >= 586 && my <= 698) {
@@ -4202,23 +4783,80 @@ function setupBattleControls() {
             const cx = startX + col * stepX;
             if (mx >= cx && mx <= cx + cw && my >= cy && my <= cy + ch) {
               sendRoomAction("SPAWN_UNIT", row * 5 + col);
-              return;
+              return true;
             }
           }
         }
       }
+      return true;
     } else if (mx >= 495 && mx <= 785 && my >= 18 && my <= 46 && roomState) {
       const stageLen = roomState.length || 5200;
       const worldScale = BATTLE_WORLD_SCALE * battleZoom;
       const frac = Math.max(0, Math.min(1, (mx - 495) / 290));
       cameraX = frac * (stageLen * worldScale) - SCREEN_W * 0.5;
       manualCameraHold = 150;
-    } else {
+      return true;
+    } else if (allowPanStart) {
       isDraggingCam = true;
       dragStartX = mx;
       dragStartCamX = cameraX;
       manualCameraHold = 120;
     }
+    return false;
+  }
+
+  canvas.addEventListener("mousedown", e => {
+    const rect = canvas.getBoundingClientRect();
+    const mx = ((e.clientX - rect.left) / rect.width) * SCREEN_W;
+    const my = ((e.clientY - rect.top) / rect.height) * SCREEN_H;
+    handleCanvasTap(mx, my, true);
+  });
+
+  let touchPinchDist = 0;
+  let touchStartZoom = battleZoom;
+  canvas.addEventListener("touchstart", e => {
+    if (!e.touches || e.touches.length === 0) return;
+    e.preventDefault();
+    const rect = canvas.getBoundingClientRect();
+    if (e.touches.length === 1) {
+      const t = e.touches[0];
+      const mx = ((t.clientX - rect.left) / rect.width) * SCREEN_W;
+      const my = ((t.clientY - rect.top) / rect.height) * SCREEN_H;
+      handleCanvasTap(mx, my, true);
+    } else if (e.touches.length >= 2) {
+      isDraggingCam = false;
+      const t0 = e.touches[0], t1 = e.touches[1];
+      touchPinchDist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
+      touchStartZoom = battleZoom;
+    }
+  }, { passive: false });
+
+  canvas.addEventListener("touchmove", e => {
+    if (!e.touches || e.touches.length === 0) return;
+    e.preventDefault();
+    const rect = canvas.getBoundingClientRect();
+    if (e.touches.length === 1 && isDraggingCam) {
+      const mx = ((e.touches[0].clientX - rect.left) / rect.width) * SCREEN_W;
+      cameraX = dragStartCamX - (mx - dragStartX) * 1.4;
+      manualCameraHold = 120;
+    } else if (e.touches.length >= 2 && roomState && touchPinchDist > 10) {
+      const t0 = e.touches[0], t1 = e.touches[1];
+      const newDist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
+      const scaleFactor = newDist / touchPinchDist;
+      const stageLen = roomState.length || 3200;
+      const { minZoom, maxZoom } = getBattleZoomBounds(stageLen);
+      const oldWs = BATTLE_WORLD_SCALE * battleZoom;
+      const centerWorldX = (cameraX + SCREEN_W * 0.5) / oldWs;
+      battleZoom = Math.max(minZoom, Math.min(maxZoom, touchStartZoom * scaleFactor));
+      const newWs = BATTLE_WORLD_SCALE * battleZoom;
+      cameraX = centerWorldX * newWs - SCREEN_W * 0.5;
+      manualCameraHold = 120;
+    }
+  }, { passive: false });
+
+  canvas.addEventListener("touchend", () => {
+    isDraggingCam = false;
+    touchPinchDist = 0;
   });
 
   window.addEventListener("mousemove", e => {

@@ -25,6 +25,7 @@ class CatDeployer:
         self.deck_keys = [_CAT_IDX_TO_KEY.get(k, k) if isinstance(k, int) and k in _CAT_IDX_TO_KEY and self.registry is CAT_REGISTRY else k for k in deck_keys]
         self.cat_levels = cat_levels or {}
         self.talent_overrides: Dict[str, List[int]] = {}  # key -> list of disabled talent indices
+        self.talent_orbs: Dict[str, Dict[str, Any]] = {}  # key/id -> {"effect": ..., "trait": ..., "grade": "S"|"A"|"B"}
 
         # Track cooldown frames for each deck slot
         self.cooldowns = [0] * len(self.deck_keys)
@@ -137,6 +138,22 @@ class CatDeployer:
             if not scaled_spec.get("is_custom", False):
                 scaled_spec["cost"] = max(15, int(round(scaled_spec.get("cost", 50) * 1.5)))
 
+        # Apply equipped PONOS Talent Orb (effect/trait/grade) if present
+        orb = self.talent_orbs.get(str(key)) or self.talent_orbs.get(cat_id_str)
+        if isinstance(orb, dict) and orb.get("effect"):
+            eff = str(orb.get("effect"))
+            grade = str(orb.get("grade", "S")).upper()
+            ab = dict(scaled_spec.get("abilities") or {})
+            ab["talent_orb"] = {"effect": eff, "trait": str(orb.get("trait", "red")), "grade": grade}
+            if eff == "cost_down":
+                pct = {"S": 0.90, "A": 0.93, "B": 0.95}.get(grade, 0.95)
+                scaled_spec["cost"] = max(15, int(round(scaled_spec.get("cost", 50) * pct)))
+            elif eff == "death_surge":
+                prob = {"S": 25, "A": 15, "B": 10}.get(grade, 10)
+                ab["death_surge_prob"] = min(100, int(ab.get("death_surge_prob", 0)) + prob)
+                ab["death_surge_lvl"] = max(1, int(ab.get("death_surge_lvl", 0)))
+            scaled_spec["abilities"] = ab
+
         cost = scaled_spec.get("cost", max(50, scaled_spec.get("money_drop", 100)))
 
         return {
@@ -164,10 +181,10 @@ class CatDeployer:
             return False
         if self.cooldowns[idx] > 0:
             return False
-        base_spec = self._lookup_spec(self.deck_keys[idx])
-        if base_spec is None:
+        slot_info = self.get_slot_info(idx)
+        if slot_info is None:
             return False
-        cost = base_spec.get("cost", max(50, base_spec.get("money_drop", 100)))
+        cost = slot_info.get("cost", 100)
         return current_money >= cost
 
     def trigger_cooldown(self, idx: int, reduction_frames: int = 0):
