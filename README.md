@@ -2,9 +2,9 @@
 
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Platform: Web & Desktop](https://img.shields.io/badge/platform-Web%20%7C%20Windows%20%7C%20macOS%20%7C%20Linux-green.svg)]()
+[![Platform: Web](https://img.shields.io/badge/platform-Web%20%7C%20Windows%20%7C%20macOS%20%7C%20Linux-green.svg)]()
 
-本專案是《貓咪大戰爭》（The Battle Cats）官方繁中版 v15.6.1 的 **100% 官方數據逆向還原、純 Python / Pygame 桌面版與 HTML5 Canvas 4 位數房號網頁聯機對戰版**。
+本專案是《貓咪大戰爭》（The Battle Cats）官方繁中版 v15.6.1 的 **100% 官方數據逆向還原、純 Python 伺服器與 HTML5 Canvas 4 位數房號網頁聯機對戰版**。
 
 所有戰鬥邏輯、傷害公式、狀態異常、多段攻擊判定（`pre1 / pre2 / pre3`）與 2D 骨骼動畫運算皆嚴格對齊 PONOS 官方原版與 `tbcml` 逆向工程規範。
 
@@ -38,9 +38,6 @@
    - 可挑選 38 隻官方外觀骨骼模型並即時預覽動作。
    - 儲存後立即存檔於 `custom_units/*.json`，進入房間後**自動同步給對手**，立即上場實戰！
 
-6. **雙重端支援 (Web & Desktop)**
-   - 既是高效輕量的網頁 WebSocket / HTTP 伺服器，也是原汁原味的 Pygame 桌面遊戲。
-
 ---
 
 ## 🚀 快速上手 (Quick Start)
@@ -70,18 +67,11 @@ pip install -r requirements.txt
   - 區網內其他電腦/手機：`http://<你的內網IP>:8080`
   - 終端機也會自動輸出 Cloudflare 公開網址（若有提供），點開即可讓外網朋友免裝環境直接用瀏覽器遊玩！
 
-#### 🖥️ 模式 B：桌面 Pygame 原版視窗
-- **Windows 一鍵雙擊**：執行根目錄的 `run_game.bat`。
-- **命令列執行**：
-  ```bash
-  python -m game_project.main
-  ```
-
-#### 🧪 模式 C：執行全套自動化回歸測試
+#### 🧪 模式 B：執行全套自動化回歸測試
 ```bash
 python game_project/test_playable.py
 ```
-（包含 21 項嚴格測試：多段攻擊傷害與出招幀校驗、各稀有度角色載入、TCP 聯機 Lockstep、貓咪砲機制、特技觸發等，全數 100% 通過）。
+（包含 19 項嚴格測試：多段攻擊傷害與出招幀校驗、各稀有度角色載入、TCP 聯機 Lockstep、貓咪砲機制、特技觸發等，全數 100% 通過）。
 
 ---
 
@@ -122,7 +112,6 @@ battle-cats-pvp/
 │   ├── custom_units/            # 自製角色存檔目錄 (*.json)
 │   └── test_playable.py         # 自動化單元測試
 ├── run_web.bat                  # 網頁伺服器一鍵啟動腳本
-├── run_game.bat                 # 桌面遊戲一鍵啟動腳本
 ├── requirements.txt             # Python 依賴清單
 └── README.md
 ```

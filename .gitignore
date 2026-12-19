@@ -49,7 +49,6 @@ game_project/screenshots/*.png
 
 # Local-only runtime files (kept on this PC, not shared)
 bin/
-game_project/assets/fallback_png/
 
 # OS & IDE Settings
 *.zip

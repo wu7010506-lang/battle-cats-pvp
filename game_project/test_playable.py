@@ -13,7 +13,6 @@ sys.path.insert(0, r"E:\rea")
 
 from game_project.simulation.battle_sim import BattleSimulation
 from game_project.core.constants import TEAM_CAT, TEAM_ENEMY, SLOT_CASTLE
-from game_project.main import run_game
 
 class TestPlayableBattle(unittest.TestCase):
     def setUp(self):
@@ -210,50 +209,17 @@ class TestPlayableBattle(unittest.TestCase):
         # Boss shockwave should have knocked back cat
         self.assertGreater(cat.knockback_timer, 0, "Cat was not knocked back by boss shockwave")
 
-    def test_13_stage_select_ui_pagination(self):
-        """Criterion 13: 48 關卡分頁選關介面 (8 頁，每頁 6 關)"""
-        import pygame
-        pygame.init()
-        from game_project.core.save_manager import SaveManager
-        from game_project.ui.stage_select import StageSelectUI
-        save_mgr = SaveManager()
-        ui = StageSelectUI(save_mgr)
-        self.assertEqual(ui.current_page, 0)
-
-        # Click next page
-        ui.handle_click(ui.btn_next.center)
-        self.assertEqual(ui.current_page, 1)
-
-        # Click prev page
-        ui.handle_click(ui.btn_prev.center)
-        self.assertEqual(ui.current_page, 0)
-
-        # Click stage 1 (unlocked by default)
-        stage_rect = ui.get_stage_rect(0)
-        action = ui.handle_click(stage_rect.center)
-        self.assertIsNotNone(action)
-        self.assertEqual(action.get("action"), "play")
-        self.assertEqual(action.get("stage_id"), 1)
-        self.assertEqual(action["stage_config"]["name"], "韓國")
-
     def test_14_all_9_cats_and_19_enemies_rendering_coverage(self):
-        """Criterion 14: 9 隻核心貓咪與 19 種第一章敵人完整渲染覆蓋與方向朝向正確性"""
+        """Criterion 14: 9 隻核心貓咪與 19 種第一章敵人的圖集載入與全部上場（桌面版渲染器已移除）"""
         import pygame
         pygame.init()
         from game_project.render.unit_sprite_manager import UnitSpriteManager
-        from game_project.render.renderer import BattleRenderer
-        from game_project.render.camera import Camera2D
 
         sprite_mgr = UnitSpriteManager.get_instance()
         # Verify all 9 cats exist in manager
         self.assertEqual(len(sprite_mgr.cat_sprites), 9)
         # Verify all 19 enemies exist in manager
         self.assertEqual(len(sprite_mgr.enemy_sprites), 19)
-
-        # Test rendering all 9 cats and 19 enemies on surface
-        screen = pygame.Surface((1280, 720))
-        cam = Camera2D()
-        renderer = BattleRenderer(screen, cam)
 
         sim = BattleSimulation()
         # Deploy all 9 cats
@@ -266,9 +232,6 @@ class TestPlayableBattle(unittest.TestCase):
         enemy_ids = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 18, 21, 22]
         for eid in enemy_ids:
             sim.spawn_enemy({"id": eid + 2, "enemy_code": eid, "mag": 100})
-
-        # Render frame
-        renderer.render(sim)
 
         # Verify active unit counts
         active_cats = [u for u in sim.units[TEAM_CAT] if u and u.is_alive and u.slot != 0]
@@ -670,19 +633,6 @@ class TestPlayableBattle(unittest.TestCase):
             f"MOMOCO Hit 1 (pre=28) lands 300 + 300 wave (use_ability=True), Hit 2 (pre=55) lands 600, Hit 3 (pre=100) lands 3500, got {dmg_frames}"
         )
         self.assertEqual(50000 - doge.hp, 4700)
-
-    def test_09_headless_full_loop_run(self):
-        """Criterion 9: 完整端到端運行無任何致命錯誤"""
-        screenshot_path = r"E:\rea\game_project\screenshots\headless_test.png"
-        final_sim = run_game(
-            headless=True,
-            auto_play=True,
-            max_frames=120,
-            capture_screenshot=screenshot_path
-        )
-        self.assertIsNotNone(final_sim)
-        self.assertGreaterEqual(final_sim.current_frame, 120)
-        self.assertTrue(os.path.exists(screenshot_path), "Screenshot was not created")
 
 if __name__ == "__main__":
     unittest.main()
