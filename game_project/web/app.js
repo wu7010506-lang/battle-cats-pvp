@@ -70,6 +70,15 @@ let CANNON_TYPES = [
 let selectedStageBg = "bg000";
 let selectedStageLength = 5200;
 let selectedCannonType = "normal";
+let selectedCannonLevel = 30;
+let selectedCastleStyle = { foundation: "00", decoration: "00" };
+let selectedPvpTraitMode = "all_traits";
+let selectedPvpRuleset = "max";
+let selectedBgmTrack = "snd034.ogg";
+let CASTLE_PARTS_CATALOG = { foundations: [], decorations: [] };
+let PVP_RULESETS = [];
+let PVP_TRAIT_MODES = [];
+let BGM_TRACKS = [];
 let activeDeckPresetSlot = 0;
 let DECK_PRESET_SLOTS = [null, null, null];
 let CAT_LEVEL_OVERRIDES = {};
@@ -77,6 +86,20 @@ try {
   const sBg = localStorage.getItem("bc_stage_bg_v1"); if (sBg) selectedStageBg = sBg;
   const sLen = parseInt(localStorage.getItem("bc_stage_len_v1") || "", 10); if (sLen >= 3000) selectedStageLength = sLen;
   const sCan = localStorage.getItem("bc_cannon_type_v1"); if (sCan) selectedCannonType = sCan;
+  const sCanLv = parseInt(localStorage.getItem("bc_cannon_lv_v1") || "", 10); if (sCanLv >= 1 && sCanLv <= 30) selectedCannonLevel = sCanLv;
+  const sCs = localStorage.getItem("bc_castle_style_v1");
+  if (sCs) {
+    const parsedCs = JSON.parse(sCs);
+    if (parsedCs && typeof parsedCs === "object") {
+      selectedCastleStyle = {
+        foundation: String(parsedCs.foundation || "00").padStart(2, "0"),
+        decoration: String(parsedCs.decoration || "00").padStart(2, "0"),
+      };
+    }
+  }
+  const sTm = localStorage.getItem("bc_pvp_trait_mode_v1"); if (sTm) selectedPvpTraitMode = sTm;
+  const sRs = localStorage.getItem("bc_pvp_ruleset_v1"); if (sRs) selectedPvpRuleset = sRs;
+  const sBgm = localStorage.getItem("bc_bgm_track_v1"); if (sBgm) selectedBgmTrack = sBgm;
   const sDp = localStorage.getItem("bc_deck_presets_v1");
   if (sDp) {
     const parsed = JSON.parse(sDp);
@@ -97,10 +120,32 @@ let inspectedItem = null;
 let formationPreviewAnim = "walk";
 const PENDING_RIGS = new Set();
 
-// Per-unit disabled talent indices: { unitKey: [idx, ...] } (absent/empty = ALL talents ON by default)
+// Per-unit disabled talent indices & per-talent levels: { unitKey: { idx: lv } }
 let TALENT_OVERRIDES = {};
+let TALENT_LEVELS = {};
 let CAT_TALENT_ORBS = {};
 let TALENT_ORBS_CATALOG = { effects: [], traits: [], grades: ["S", "A", "B"] };
+const DEFAULT_BASE_LEVELS = {
+  castle_hp: 30,
+  cannon_power: 30,
+  cannon_range: 30,
+  cannon_charge: 30,
+  worker_cat: 30,
+  wallet: 30,
+  research: 30,
+  accounting: 30,
+};
+const DEFAULT_TREASURES = {
+  eoc_chapters: 3.0,
+  itf_chapters: 3.0,
+  trait_fruits: { red: true, floating: true, black: true, angel: true, alien: true, zombie: true },
+};
+let BASE_LEVEL_CFG = { ...DEFAULT_BASE_LEVELS };
+let TREASURE_CFG = {
+  eoc_chapters: DEFAULT_TREASURES.eoc_chapters,
+  itf_chapters: DEFAULT_TREASURES.itf_chapters,
+  trait_fruits: { ...DEFAULT_TREASURES.trait_fruits },
+};
 const CAT_FORMS_CACHE = new Map(); // uid -> [serialized form objects]
 const FORM_CAT_BY_KEY = new Map(); // formKey -> raw serialized cat spec
 let COMBO_CATALOG = [];
@@ -113,10 +158,35 @@ try {
     const parsed = JSON.parse(savedOv);
     if (parsed && typeof parsed === "object") TALENT_OVERRIDES = parsed;
   }
+  const savedTl = localStorage.getItem("bc_talent_levels_v1");
+  if (savedTl) {
+    const parsedTl = JSON.parse(savedTl);
+    if (parsedTl && typeof parsedTl === "object") TALENT_LEVELS = parsedTl;
+  }
   const savedOrbs = localStorage.getItem("bc_talent_orbs_v1");
   if (savedOrbs) {
     const parsedO = JSON.parse(savedOrbs);
     if (parsedO && typeof parsedO === "object") CAT_TALENT_ORBS = parsedO;
+  }
+  const savedBp = localStorage.getItem("bc_base_progression_v1");
+  if (savedBp) {
+    const parsedBp = JSON.parse(savedBp);
+    if (parsedBp && parsedBp.base_levels && typeof parsedBp.base_levels === "object") {
+      Object.keys(DEFAULT_BASE_LEVELS).forEach(k => {
+        const v = Number(parsedBp.base_levels[k]);
+        if (!Number.isNaN(v)) BASE_LEVEL_CFG[k] = Math.max(1, Math.min(30, Math.round(v)));
+      });
+    }
+    if (parsedBp && parsedBp.treasures && typeof parsedBp.treasures === "object") {
+      const tr = parsedBp.treasures;
+      if (tr.eoc_chapters !== undefined) TREASURE_CFG.eoc_chapters = Math.max(0, Math.min(3, Number(tr.eoc_chapters) || 0));
+      if (tr.itf_chapters !== undefined) TREASURE_CFG.itf_chapters = Math.max(0, Math.min(3, Number(tr.itf_chapters) || 0));
+      if (tr.trait_fruits && typeof tr.trait_fruits === "object") {
+        Object.keys(DEFAULT_TREASURES.trait_fruits).forEach(fk => {
+          if (fk in tr.trait_fruits) TREASURE_CFG.trait_fruits[fk] = !!tr.trait_fruits[fk];
+        });
+      }
+    }
   }
 } catch (_) {}
 
@@ -138,41 +208,205 @@ function saveTalentOverrides() {
   } catch (_) {}
 }
 
+function saveTalentLevels() {
+  try {
+    localStorage.setItem("bc_talent_levels_v1", JSON.stringify(TALENT_LEVELS));
+  } catch (_) {}
+}
+
+function saveBaseProgression() {
+  try {
+    localStorage.setItem("bc_base_progression_v1", JSON.stringify({
+      base_levels: BASE_LEVEL_CFG,
+      treasures: TREASURE_CFG,
+    }));
+  } catch (_) {}
+}
+
+function syncBaseProgressionIfInRoom() {
+  if (currentRoomCode && roomState) {
+    sendRoomAction("UPDATE_BASE_CONFIG", {
+      base_levels: BASE_LEVEL_CFG,
+      treasures: TREASURE_CFG,
+    });
+  }
+}
+
+function renderBaseProgressionUI() {
+  const idMap = {
+    bpCastleHp: BASE_LEVEL_CFG.castle_hp,
+    bpCannonPower: BASE_LEVEL_CFG.cannon_power,
+    bpCannonRange: BASE_LEVEL_CFG.cannon_range,
+    bpCannonCharge: BASE_LEVEL_CFG.cannon_charge,
+    bpWorkerCat: BASE_LEVEL_CFG.worker_cat,
+    bpWallet: BASE_LEVEL_CFG.wallet,
+    bpResearch: BASE_LEVEL_CFG.research,
+    bpAccounting: BASE_LEVEL_CFG.accounting,
+  };
+  Object.entries(idMap).forEach(([id, val]) => {
+    const el = document.getElementById(id);
+    if (el) el.value = String(val);
+  });
+  const eocEl = document.getElementById("bpEocCh");
+  if (eocEl) eocEl.value = String(Math.round(TREASURE_CFG.eoc_chapters));
+  const itfEl = document.getElementById("bpItfCh");
+  if (itfEl) itfEl.value = String(Math.round(TREASURE_CFG.itf_chapters));
+  Object.keys(DEFAULT_TREASURES.trait_fruits).forEach(fk => {
+    const cb = document.getElementById(`bpFruit_${fk}`);
+    if (cb) cb.checked = !!TREASURE_CFG.trait_fruits[fk];
+  });
+  const badge = document.getElementById("bpSummaryBadge");
+  if (badge) {
+    const avgBase = Math.round(
+      Object.values(BASE_LEVEL_CFG).reduce((a, b) => a + b, 0) / Object.keys(BASE_LEVEL_CFG).length
+    );
+    const fruitCount = Object.values(TREASURE_CFG.trait_fruits).filter(Boolean).length;
+    badge.textContent = `主堡均 Lv.${avgBase}/30 · 世界${Math.round(TREASURE_CFG.eoc_chapters)}章 · 未來${Math.round(TREASURE_CFG.itf_chapters)}章 · 屬性寶${fruitCount}/6`;
+  }
+}
+
+function onBaseProgressionChange() {
+  const clamp = (id, fb) => {
+    const el = document.getElementById(id);
+    const v = el ? parseInt(el.value, 10) : fb;
+    return Number.isNaN(v) ? fb : Math.max(1, Math.min(30, v));
+  };
+  BASE_LEVEL_CFG = {
+    castle_hp: clamp("bpCastleHp", 30),
+    cannon_power: clamp("bpCannonPower", 30),
+    cannon_range: clamp("bpCannonRange", 30),
+    cannon_charge: clamp("bpCannonCharge", 30),
+    worker_cat: clamp("bpWorkerCat", 30),
+    wallet: clamp("bpWallet", 30),
+    research: clamp("bpResearch", 30),
+    accounting: clamp("bpAccounting", 30),
+  };
+  const eocEl = document.getElementById("bpEocCh");
+  const itfEl = document.getElementById("bpItfCh");
+  const fruits = {};
+  Object.keys(DEFAULT_TREASURES.trait_fruits).forEach(fk => {
+    const cb = document.getElementById(`bpFruit_${fk}`);
+    fruits[fk] = cb ? !!cb.checked : true;
+  });
+  TREASURE_CFG = {
+    eoc_chapters: eocEl ? Math.max(0, Math.min(3, Number(eocEl.value) || 0)) : 3,
+    itf_chapters: itfEl ? Math.max(0, Math.min(3, Number(itfEl.value) || 0)) : 3,
+    trait_fruits: fruits,
+  };
+  saveBaseProgression();
+  renderBaseProgressionUI();
+  syncBaseProgressionIfInRoom();
+}
+
+function applyBasePreset(preset) {
+  const lv = preset === "low" ? 10 : preset === "mid" ? 20 : 30;
+  Object.keys(DEFAULT_BASE_LEVELS).forEach(k => { BASE_LEVEL_CFG[k] = lv; });
+  if (preset === "low") {
+    TREASURE_CFG = {
+      eoc_chapters: 0,
+      itf_chapters: 0,
+      trait_fruits: { red: false, floating: false, black: false, angel: false, alien: false, zombie: false },
+    };
+  } else if (preset === "mid") {
+    TREASURE_CFG = {
+      eoc_chapters: 2,
+      itf_chapters: 2,
+      trait_fruits: { red: true, floating: true, black: true, angel: true, alien: true, zombie: true },
+    };
+  } else {
+    TREASURE_CFG = {
+      eoc_chapters: 3,
+      itf_chapters: 3,
+      trait_fruits: { red: true, floating: true, black: true, angel: true, alien: true, zombie: true },
+    };
+  }
+  saveBaseProgression();
+  renderBaseProgressionUI();
+  syncBaseProgressionIfInRoom();
+  showToast(`已套用「${preset === "low" ? "無寶 Lv.10" : preset === "mid" ? "中手 Lv.20" : "全滿 MAX"}」主堡與寶物配置`);
+}
+
 function getDisabledTalentSet(unitKey) {
   const arr = TALENT_OVERRIDES[unitKey];
   return new Set(Array.isArray(arr) ? arr.map(Number) : []);
 }
 
-function toggleUnitTalent(unitKey, talentIdx, enabled) {
-  const dis = getDisabledTalentSet(unitKey);
-  if (enabled) dis.delete(Number(talentIdx));
-  else dis.add(Number(talentIdx));
-  if (dis.size === 0) delete TALENT_OVERRIDES[unitKey];
-  else TALENT_OVERRIDES[unitKey] = Array.from(dis).sort((a, b) => a - b);
+function getUnitTalentLevel(unitKey, talentObj) {
+  const idx = Number(talentObj.idx);
+  const maxLv = Math.max(1, Number(talentObj.max_lv || 1));
+  const perUnit = TALENT_LEVELS[unitKey];
+  if (perUnit && typeof perUnit === "object" && Object.prototype.hasOwnProperty.call(perUnit, String(idx))) {
+    return Math.max(0, Math.min(maxLv, parseInt(perUnit[String(idx)], 10) || 0));
+  }
+  if (getDisabledTalentSet(unitKey).has(idx)) return 0;
+  return maxLv;
+}
+
+function _refreshAfterTalentChange(unitKey) {
   saveTalentOverrides();
+  saveTalentLevels();
   renderDeckSelector();
-  const updated = getAllSelectableUnits().find(x => x.key === unitKey);
+  const updated = resolveSelectableByKey(unitKey);
   if (updated) inspectCat(updated);
   if (currentRoomCode) {
     sendRoomAction("UPDATE_TALENTS", TALENT_OVERRIDES);
+    sendRoomAction("UPDATE_TALENT_LEVELS", TALENT_LEVELS);
   }
 }
 
+function toggleUnitTalent(unitKey, talentIdx, enabled) {
+  const idx = Number(talentIdx);
+  const raw = FORM_CAT_BY_KEY.get(unitKey) || BASE_CATS.find(c => c.key === unitKey);
+  const tObj = raw && Array.isArray(raw.talents) ? raw.talents.find(x => Number(x.idx) === idx) : null;
+  const maxLv = Math.max(1, Number(tObj?.max_lv || 1));
+  const dis = getDisabledTalentSet(unitKey);
+  if (enabled) {
+    dis.delete(idx);
+    if (!TALENT_LEVELS[unitKey] || typeof TALENT_LEVELS[unitKey] !== "object") TALENT_LEVELS[unitKey] = {};
+    if (!TALENT_LEVELS[unitKey][String(idx)] || Number(TALENT_LEVELS[unitKey][String(idx)]) <= 0) {
+      TALENT_LEVELS[unitKey][String(idx)] = maxLv;
+    }
+  } else {
+    dis.add(idx);
+    if (!TALENT_LEVELS[unitKey] || typeof TALENT_LEVELS[unitKey] !== "object") TALENT_LEVELS[unitKey] = {};
+    TALENT_LEVELS[unitKey][String(idx)] = 0;
+  }
+  if (dis.size === 0) delete TALENT_OVERRIDES[unitKey];
+  else TALENT_OVERRIDES[unitKey] = Array.from(dis).sort((a, b) => a - b);
+  _refreshAfterTalentChange(unitKey);
+}
+
+function adjustUnitTalentLevel(unitKey, talentIdx, deltaOrExact, isExact = false) {
+  const idx = Number(talentIdx);
+  const raw = FORM_CAT_BY_KEY.get(unitKey) || BASE_CATS.find(c => c.key === unitKey);
+  const tObj = raw && Array.isArray(raw.talents) ? raw.talents.find(x => Number(x.idx) === idx) : null;
+  if (!tObj) return;
+  const maxLv = Math.max(1, Number(tObj.max_lv || 1));
+  const curLv = getUnitTalentLevel(unitKey, tObj);
+  const nextLv = Math.max(0, Math.min(maxLv, isExact ? parseInt(deltaOrExact, 10) || 0 : curLv + Number(deltaOrExact)));
+  if (!TALENT_LEVELS[unitKey] || typeof TALENT_LEVELS[unitKey] !== "object") TALENT_LEVELS[unitKey] = {};
+  TALENT_LEVELS[unitKey][String(idx)] = nextLv;
+  const dis = getDisabledTalentSet(unitKey);
+  if (nextLv <= 0) dis.add(idx);
+  else dis.delete(idx);
+  if (dis.size === 0) delete TALENT_OVERRIDES[unitKey];
+  else TALENT_OVERRIDES[unitKey] = Array.from(dis).sort((a, b) => a - b);
+  _refreshAfterTalentChange(unitKey);
+}
+
 function setAllUnitTalents(unitKey, enableAll) {
-  const raw = BASE_CATS.find(c => c.key === unitKey);
+  const raw = FORM_CAT_BY_KEY.get(unitKey) || BASE_CATS.find(c => c.key === unitKey);
   if (!raw || !Array.isArray(raw.talents) || raw.talents.length === 0) return;
   if (enableAll) {
     delete TALENT_OVERRIDES[unitKey];
+    delete TALENT_LEVELS[unitKey];
   } else {
     TALENT_OVERRIDES[unitKey] = raw.talents.map(t => Number(t.idx));
+    const lvMap = {};
+    raw.talents.forEach(t => { lvMap[String(t.idx)] = 0; });
+    TALENT_LEVELS[unitKey] = lvMap;
   }
-  saveTalentOverrides();
-  renderDeckSelector();
-  const updated = getAllSelectableUnits().find(x => x.key === unitKey);
-  if (updated) inspectCat(updated);
-  if (currentRoomCode) {
-    sendRoomAction("UPDATE_TALENTS", TALENT_OVERRIDES);
-  }
+  _refreshAfterTalentChange(unitKey);
   showToast(enableAll ? `已開啟「${raw.name}」全部本能！` : `已關閉「${raw.name}」全部本能！`);
 }
 
@@ -372,7 +606,20 @@ function updateDeckPresetTabsUI() {
   });
 }
 
-function switchDeckPresetSlot(slotIdx) {
+async function hydrateDeckForms(deckKeys) {
+  if (!Array.isArray(deckKeys) || deckKeys.length === 0) return;
+  const missing = deckKeys.filter(k => k && typeof k === "string" && k.startsWith("cat_") && !FORM_CAT_BY_KEY.has(k));
+  if (missing.length === 0) return;
+  try {
+    const fRes = await fetch(`/api/cat_forms?keys=${encodeURIComponent(missing.join(","))}`);
+    const fData = await fRes.json();
+    if (fData && Array.isArray(fData.forms)) {
+      fData.forms.forEach(f => FORM_CAT_BY_KEY.set(f.key, f));
+    }
+  } catch (_) {}
+}
+
+async function switchDeckPresetSlot(slotIdx) {
   const nextSlot = Math.max(0, Math.min(2, Number(slotIdx) || 0));
   if (nextSlot === activeDeckPresetSlot) return;
   saveDeckPresetSlots();
@@ -383,8 +630,10 @@ function switchDeckPresetSlot(slotIdx) {
   } else {
     DECK_PRESET_SLOTS[activeDeckPresetSlot] = [...SELECTED_DECK];
   }
+  await hydrateDeckForms(SELECTED_DECK);
   saveDeckPresetSlots();
   updateDeckPresetTabsUI();
+  _lastComboDeckKey = "";
   renderDeckSelector();
   syncDeckIfInRoom();
   showToast(`已切換至「編隊 ${activeDeckPresetSlot + 1}」！`);
@@ -402,6 +651,58 @@ function setSelectedCannon(ctype) {
   }
   const cObj = CANNON_TYPES.find(c => c.id === selectedCannonType);
   if (cObj) showToast(`已裝備貓咪砲：${cObj.short || cObj.name}`);
+}
+
+function saveCastleStyle() {
+  try { localStorage.setItem("bc_castle_style_v1", JSON.stringify(selectedCastleStyle)); } catch (_) {}
+}
+
+function syncCastleStyleSelects() {
+  ["hostCastleFoundationSelect", "joinCastleFoundationSelect", "formationCastleFoundationSelect"].forEach(id => {
+    const el = document.getElementById(id);
+    if (el && el.value !== selectedCastleStyle.foundation) el.value = selectedCastleStyle.foundation;
+  });
+  ["hostCastleDecorationSelect", "joinCastleDecorationSelect", "formationCastleDecorationSelect"].forEach(id => {
+    const el = document.getElementById(id);
+    if (el && el.value !== selectedCastleStyle.decoration) el.value = selectedCastleStyle.decoration;
+  });
+}
+
+function setSelectedCastlePart(part, code) {
+  if (part !== "foundation" && part !== "decoration") return;
+  selectedCastleStyle[part] = String(code || "00").padStart(2, "0");
+  saveCastleStyle();
+  syncCastleStyleSelects();
+  if (currentRoomCode) {
+    sendRoomAction("UPDATE_CASTLE_STYLE", { ...selectedCastleStyle });
+  }
+  showToast(`已更新主堡${part === "foundation" ? "土台" : "裝飾"}外觀 #${selectedCastleStyle[part]}`);
+}
+
+function setSelectedCannonLevel(lv) {
+  selectedCannonLevel = Math.max(1, Math.min(30, parseInt(lv, 10) || 30));
+  try { localStorage.setItem("bc_cannon_lv_v1", String(selectedCannonLevel)); } catch (_) {}
+}
+
+function onPvpSettingChange() {
+  const tmEl = document.getElementById("pvpTraitModeSelect");
+  const rsEl = document.getElementById("pvpRulesetSelect");
+  if (tmEl && tmEl.value) selectedPvpTraitMode = tmEl.value;
+  if (rsEl && rsEl.value) selectedPvpRuleset = rsEl.value;
+  try {
+    localStorage.setItem("bc_pvp_trait_mode_v1", selectedPvpTraitMode);
+    localStorage.setItem("bc_pvp_ruleset_v1", selectedPvpRuleset);
+  } catch (_) {}
+}
+
+function changeBattleBgm(trackId) {
+  selectedBgmTrack = trackId || "snd034.ogg";
+  try { localStorage.setItem("bc_bgm_track_v1", selectedBgmTrack); } catch (_) {}
+  if (currentRoomCode && (!roomState || !roomState.game_over)) {
+    AUDIO.playBGM("battle");
+  }
+  const meta = BGM_TRACKS.find(t => t.id === selectedBgmTrack);
+  if (meta) showToast(`已切換戰鬥音樂：${meta.name}`);
 }
 
 function onStageSettingChange() {
@@ -449,7 +750,7 @@ function getEffectiveUnitLevel(rawCat) {
 }
 
 function adjustCatLevel(unitKey, modeOrDelta) {
-  const raw = BASE_CATS.find(c => c.key === unitKey);
+  const raw = FORM_CAT_BY_KEY.get(unitKey) || BASE_CATS.find(c => c.key === unitKey);
   if (!raw) return;
   const maxLv = raw.max_level || 50;
   const cap = Math.max(50, maxLv);
@@ -471,7 +772,7 @@ function adjustCatLevel(unitKey, modeOrDelta) {
   }
   saveCatLevelOverrides();
   renderDeckSelector();
-  const updated = getAllSelectableUnits().find(x => x.key === unitKey);
+  const updated = resolveSelectableByKey(unitKey);
   if (updated) inspectCat(updated);
   if (currentRoomCode) {
     sendRoomAction("UPDATE_CAT_LEVELS", CAT_LEVEL_OVERRIDES);
@@ -534,13 +835,21 @@ function renderTraitAbilityFilterBar() {
 function exportProfileJson() {
   saveDeckPresetSlots();
   const payload = {
-    version: 1,
+    version: 2,
     decks: DECK_PRESET_SLOTS,
     activeSlot: activeDeckPresetSlot,
     catLevels: CAT_LEVEL_OVERRIDES,
     talents: TALENT_OVERRIDES,
+    talentLevels: TALENT_LEVELS,
     talentOrbs: CAT_TALENT_ORBS,
+    baseLevels: BASE_LEVEL_CFG,
+    treasures: TREASURE_CFG,
     cannon: selectedCannonType,
+    cannonLevel: selectedCannonLevel,
+    castleStyle: selectedCastleStyle,
+    pvpTraitMode: selectedPvpTraitMode,
+    pvpRuleset: selectedPvpRuleset,
+    bgmTrack: selectedBgmTrack,
     stageBg: selectedStageBg,
     stageLength: selectedStageLength,
   };
@@ -558,7 +867,7 @@ function importProfileJson(inputEl) {
   const file = inputEl && inputEl.files && inputEl.files[0];
   if (!file) return;
   const reader = new FileReader();
-  reader.onload = () => {
+  reader.onload = async () => {
     try {
       const data = JSON.parse(String(reader.result || "{}"));
       if (Array.isArray(data.decks)) {
@@ -571,6 +880,7 @@ function importProfileJson(inputEl) {
         saveDeckPresetSlots();
         updateDeckPresetTabsUI();
       }
+      await hydrateDeckForms(SELECTED_DECK);
       if (data.catLevels && typeof data.catLevels === "object") {
         CAT_LEVEL_OVERRIDES = data.catLevels;
         saveCatLevelOverrides();
@@ -579,11 +889,56 @@ function importProfileJson(inputEl) {
         TALENT_OVERRIDES = data.talents;
         saveTalentOverrides();
       }
+      if (data.talentLevels && typeof data.talentLevels === "object") {
+        TALENT_LEVELS = data.talentLevels;
+        saveTalentLevels();
+      }
       if (data.talentOrbs && typeof data.talentOrbs === "object") {
         CAT_TALENT_ORBS = data.talentOrbs;
         saveTalentOrbs();
       }
+      if (data.baseLevels && typeof data.baseLevels === "object") {
+        Object.keys(DEFAULT_BASE_LEVELS).forEach(k => {
+          const v = Number(data.baseLevels[k]);
+          if (!Number.isNaN(v)) BASE_LEVEL_CFG[k] = Math.max(1, Math.min(30, Math.round(v)));
+        });
+      }
+      if (data.treasures && typeof data.treasures === "object") {
+        const tr = data.treasures;
+        if (tr.eoc_chapters !== undefined) TREASURE_CFG.eoc_chapters = Math.max(0, Math.min(3, Number(tr.eoc_chapters) || 0));
+        if (tr.itf_chapters !== undefined) TREASURE_CFG.itf_chapters = Math.max(0, Math.min(3, Number(tr.itf_chapters) || 0));
+        if (tr.trait_fruits && typeof tr.trait_fruits === "object") {
+          Object.keys(DEFAULT_TREASURES.trait_fruits).forEach(fk => {
+            if (fk in tr.trait_fruits) TREASURE_CFG.trait_fruits[fk] = !!tr.trait_fruits[fk];
+          });
+        }
+      }
+      saveBaseProgression();
+      renderBaseProgressionUI();
       if (typeof data.cannon === "string") setSelectedCannon(data.cannon);
+      if (typeof data.cannonLevel === "number") {
+        setSelectedCannonLevel(data.cannonLevel);
+        const clEl = document.getElementById("hostCannonLevelSelect");
+        if (clEl) clEl.value = String(selectedCannonLevel);
+      }
+      if (data.castleStyle && typeof data.castleStyle === "object") {
+        selectedCastleStyle = {
+          foundation: String(data.castleStyle.foundation || "00").padStart(2, "0"),
+          decoration: String(data.castleStyle.decoration || "00").padStart(2, "0"),
+        };
+        saveCastleStyle();
+        syncCastleStyleSelects();
+      }
+      if (typeof data.pvpTraitMode === "string") {
+        selectedPvpTraitMode = data.pvpTraitMode;
+        const tmEl = document.getElementById("pvpTraitModeSelect");
+        if (tmEl) tmEl.value = selectedPvpTraitMode;
+      }
+      if (typeof data.pvpRuleset === "string") {
+        selectedPvpRuleset = data.pvpRuleset;
+        const rsEl = document.getElementById("pvpRulesetSelect");
+        if (rsEl) rsEl.value = selectedPvpRuleset;
+      }
       if (typeof data.stageBg === "string") {
         selectedStageBg = data.stageBg;
         const sBg = document.getElementById("stageBgSelect");
@@ -594,11 +949,16 @@ function importProfileJson(inputEl) {
         const sLen = document.getElementById("stageLengthSelect");
         if (sLen) sLen.value = String(data.stageLength);
       }
+      _lastComboDeckKey = "";
       renderDeckSelector();
       syncDeckIfInRoom();
       if (currentRoomCode) {
         sendRoomAction("UPDATE_TALENTS", TALENT_OVERRIDES);
+        sendRoomAction("UPDATE_TALENT_LEVELS", TALENT_LEVELS);
         sendRoomAction("UPDATE_CAT_LEVELS", CAT_LEVEL_OVERRIDES);
+        sendRoomAction("UPDATE_CASTLE_STYLE", { ...selectedCastleStyle });
+        sendRoomAction("UPDATE_ORBS", CAT_TALENT_ORBS);
+        sendRoomAction("UPDATE_BASE_CONFIG", { base_levels: BASE_LEVEL_CFG, treasures: TREASURE_CFG });
       }
       showToast("已成功匯入個人 PvP 設定檔！");
     } catch (err) {
@@ -708,6 +1068,8 @@ let fxZombieKills = [];
 let fxDodges = [];
 let fxConjures = [];
 let fxSniperShots = [];
+let fxSlowBursts = [];
+let fxBurrows = [];
 
 function toggleBattleSniper() {
   if (!currentRoomCode) return;
@@ -777,20 +1139,20 @@ const AUDIO = {
         cannon_iron_wall: "/audio/snd191.wav",
         cannon_thunderbolt: "/audio/snd194.wav",
         cannon_waterblast: "/audio/snd192.wav",
-        cannon_holyblast: "/audio/snd193.ogg",
+        cannon_holyblast: "/audio/snd170.wav",
         cannon_breakerblast: "/audio/snd189.wav",
-        cannon_curseblast: "/audio/snd195.ogg",
+        cannon_curseblast: "/audio/snd191.wav",
         wallet_up: "/audio/snd188.wav",
         click: "/audio/snd167.wav",
         victory: "/audio/snd170.wav",
-        defeat: "/audio/snd062.ogg",
+        defeat: "/audio/snd139.wav",
         death: "/audio/snd139.wav",
-        boss_shockwave: "/audio/snd034.ogg",
+        boss_shockwave: "/audio/snd137.wav",
         boss_death: "/audio/snd189.wav",
         thunderbolt: "/audio/snd194.wav",
         shield_break: "/audio/snd188.wav",
         barrier_break: "/audio/snd188.wav",
-        castle_hit: "/audio/snd169.wav"
+        castle_hit: "/audio/snd137.wav"
       };
       const src = fileMap[name] || (name.startsWith("cannon_") ? "/audio/snd065.wav" : null);
       if (!src) return;
@@ -816,7 +1178,11 @@ const AUDIO = {
   playBGM(track = "battle") {
     if (!this.enabled || this.volume <= 0) return;
     try {
-      const trackFile = track === "boss" ? "/audio/snd062.ogg" : "/audio/snd034.ogg";
+      let trackFile = "/audio/snd034.ogg";
+      if (track === "lobby") trackFile = "/audio/snd000.ogg";
+      else if (track === "boss") trackFile = "/audio/snd062.ogg";
+      else if (track === "battle") trackFile = `/audio/${selectedBgmTrack || "snd034.ogg"}`;
+      else if (track.endsWith(".ogg")) trackFile = `/audio/${track}`;
       if (!this.bgm) {
         this.bgm = new Audio(trackFile);
         this.bgm.loop = true;
@@ -1062,13 +1428,17 @@ function switchTab(tabName) {
   if (tabName === "lobby") {
     document.getElementById("tabLobbyBtn").classList.add("active");
     refreshRoomList();
+    if (!currentRoomCode) AUDIO.playBGM("lobby");
   } else if (tabName === "formation") {
     document.getElementById("tabFormationBtn").classList.add("active");
     renderDeckSelector();
+    if (!currentRoomCode) AUDIO.playBGM("lobby");
   } else if (tabName === "battle") {
     document.getElementById("tabBattleBtn").classList.add("active");
+    if (currentRoomCode && (!roomState || !roomState.game_over)) AUDIO.playBGM("battle");
   } else if (tabName === "studio") {
     document.getElementById("tabStudioBtn").classList.add("active");
+    if (!currentRoomCode) AUDIO.playBGM("lobby");
   }
 }
 
@@ -1090,6 +1460,10 @@ async function initApp() {
     BUILTIN_UNIT = data.builtin_unit || null;
     if (Array.isArray(data.stage_bgs) && data.stage_bgs.length > 0) STAGE_BGS = data.stage_bgs;
     if (Array.isArray(data.cannon_types) && data.cannon_types.length > 0) CANNON_TYPES = data.cannon_types;
+    if (data.castle_parts_catalog) CASTLE_PARTS_CATALOG = data.castle_parts_catalog;
+    if (Array.isArray(data.pvp_rulesets)) PVP_RULESETS = data.pvp_rulesets;
+    if (Array.isArray(data.pvp_trait_modes)) PVP_TRAIT_MODES = data.pvp_trait_modes;
+    if (Array.isArray(data.bgm_tracks)) BGM_TRACKS = data.bgm_tracks;
     ["stageBgSelect", "battleBgSelect"].forEach(id => {
       const sel = document.getElementById(id);
       if (sel) {
@@ -1106,6 +1480,39 @@ async function initApp() {
         sel.value = CANNON_TYPES.some(c => c.id === selectedCannonType) ? selectedCannonType : "normal";
       }
     });
+    const fList = CASTLE_PARTS_CATALOG.foundations || [];
+    const dList = CASTLE_PARTS_CATALOG.decorations || [];
+    ["hostCastleFoundationSelect", "joinCastleFoundationSelect", "formationCastleFoundationSelect"].forEach(id => {
+      const sel = document.getElementById(id);
+      if (sel && fList.length > 0) {
+        sel.innerHTML = fList.map(p => `<option value="${p.id}">${p.name}</option>`).join("");
+        sel.value = fList.some(p => p.id === selectedCastleStyle.foundation) ? selectedCastleStyle.foundation : "00";
+      }
+    });
+    ["hostCastleDecorationSelect", "joinCastleDecorationSelect", "formationCastleDecorationSelect"].forEach(id => {
+      const sel = document.getElementById(id);
+      if (sel && dList.length > 0) {
+        sel.innerHTML = dList.map(p => `<option value="${p.id}">${p.name}</option>`).join("");
+        sel.value = dList.some(p => p.id === selectedCastleStyle.decoration) ? selectedCastleStyle.decoration : "00";
+      }
+    });
+    const clEl = document.getElementById("hostCannonLevelSelect");
+    if (clEl) clEl.value = String(selectedCannonLevel || 30);
+    const tmEl = document.getElementById("pvpTraitModeSelect");
+    if (tmEl && PVP_TRAIT_MODES.length > 0) {
+      tmEl.innerHTML = PVP_TRAIT_MODES.map(m => `<option value="${m.id}">${m.name}</option>`).join("");
+      tmEl.value = PVP_TRAIT_MODES.some(m => m.id === selectedPvpTraitMode) ? selectedPvpTraitMode : "all_traits";
+    }
+    const rsEl = document.getElementById("pvpRulesetSelect");
+    if (rsEl && PVP_RULESETS.length > 0) {
+      rsEl.innerHTML = PVP_RULESETS.map(r => `<option value="${r.id}">${r.name}</option>`).join("");
+      rsEl.value = PVP_RULESETS.some(r => r.id === selectedPvpRuleset) ? selectedPvpRuleset : "max";
+    }
+    const bgmEl = document.getElementById("battleBgmSelect");
+    if (bgmEl && BGM_TRACKS.length > 0) {
+      bgmEl.innerHTML = BGM_TRACKS.map(t => `<option value="${t.id}">${t.name}</option>`).join("");
+      bgmEl.value = BGM_TRACKS.some(t => t.id === selectedBgmTrack) ? selectedBgmTrack : BGM_TRACKS[0].id;
+    }
     if (selectedStageBg) loadImage(`bg_${selectedStageBg}`, `/assets/${selectedStageBg}.png`);
 
     // Preload only essential FX + starter deck sprite sheets & current deck icons (avoid flooding 779 icon requests on remote links!)
@@ -1178,6 +1585,7 @@ async function initApp() {
       if (c && c.icon) loadImage(`icon_${c.icon}`, unitIconUrl(c));
     });
 
+    renderBaseProgressionUI();
     renderDeckSelector();
     renderCustomUnitLibrary();
     renderRoomListUI(data.rooms || []);
@@ -1260,10 +1668,59 @@ function formatMaxLevelLabel(item) {
   return plusLv > 0 ? `Lv.${baseLv}+${plusLv}` : `Lv.${baseLv}`;
 }
 
+function resolveClientTalentVals(t, level) {
+  const mx = Array.isArray(t.max_vals) ? t.max_vals : [0, 0, 0, 0];
+  const mn = Array.isArray(t.min_vals) ? t.min_vals : mx;
+  const maxLv = Math.max(1, Number(t.max_lv || 1));
+  const lv = Math.max(0, Math.min(maxLv, Number(level || 0)));
+  if (lv <= 0) return [0, 0, 0, 0];
+  if (maxLv <= 1 || lv >= maxLv) return mx.slice(0, 4).map(Number);
+  const out = [];
+  for (let i = 0; i < 4; i++) {
+    const lo = Number(mn[i] || 0);
+    const hi = Number(mx[i] || 0);
+    if (lo === hi) out.push(hi);
+    else out.push(lo + Math.trunc(((hi - lo) * (lv - 1)) / (maxLv - 1)));
+  }
+  return out;
+}
+
+function formatClientTalentSummary(aid, vals, fallbackSummary) {
+  const m1 = Number(vals[0] || 0);
+  const m2 = Number(vals[1] || 0);
+  if (aid === 32) return `HP +${m1}%`;
+  if (aid === 31) return `攻擊力 +${m1}%`;
+  if (aid === 25) return `生產費用 -${m1}`;
+  if (aid === 26) return `再產生縮短 ${((m1 * 2) / 30).toFixed(2)}秒`;
+  if (aid === 27) return `移動速度 +${m1}`;
+  if (aid === 61) return `攻擊間隔 -${m1}F`;
+  if (aid === 1) return `降攻 ${m1}% (${(m2 / 30).toFixed(1)}秒)`;
+  if (aid === 2) return `暫停 ${m1}% (${(m2 / 30).toFixed(1)}秒)`;
+  if (aid === 3) return `緩速 ${m1}% (${(m2 / 30).toFixed(1)}秒)`;
+  if (aid === 8) return `擊退 ${m1}%`;
+  if (aid === 10) return `HP≤${m1 < 100 ? 100 - m1 : m1}% 攻+${m2}%`;
+  if (aid === 11) return `死前存活 ${m1}%`;
+  if (aid === 13) return `暴擊 +${m1}%`;
+  if (aid === 15) return `破盾 ${m1}%`;
+  if (aid === 17) return `Lv.${Math.max(1, m2)} 波動 ${m1}%`;
+  if (aid === 50) return `渾身一擊 ${m1}% (${m2 || 200}%)`;
+  if (aid === 51) return `迴避攻擊 ${m1}% (${(m2 / 30).toFixed(1)}秒)`;
+  if (aid === 56) return `Lv.${Math.max(1, m2)} 烈波 ${m1}%`;
+  if (aid === 58) return `破惡魔盾 ${m1}%`;
+  if (aid === 60) return `詛咒 ${m1}% (${(m2 / 30).toFixed(1)}秒)`;
+  if (aid === 62) return `Lv.${Math.max(1, m2)} 小波動 ${m1}%`;
+  if (aid === 65) return `Lv.${Math.max(1, m2)} 小烈波 ${m1}%`;
+  if (aid === 67) return `爆波 ${m1}%`;
+  if (aid === 69) return `鋼鐵殺手 ${m1}%`;
+  return fallbackSummary || "";
+}
+
 function applyTalentsToClientItem(item) {
   const talents = item.talents;
-  if (!Array.isArray(talents) || talents.length === 0) return item;
-  const dis = getDisabledTalentSet(item.key);
+  if (item.form === "f" || item.form === "c" || !Array.isArray(talents) || talents.length === 0) {
+    return { ...item, cost: Math.max(15, Math.round(item.cost * 1.5)), enabled_talent_count: 0 };
+  }
+  const effLv = item.effective_level || item.max_level || 50;
   const ab = { ...(item.abilities || {}) };
   const targetTraits = [...(item.target_traits || [])];
   const hits = (item.attack_hits || []).map(h => ({ ...h }));
@@ -1280,10 +1737,12 @@ function applyTalentsToClientItem(item) {
   let enabledCount = 0;
 
   for (const t of talents) {
-    if (dis.has(Number(t.idx))) continue;
+    const lv = getUnitTalentLevel(item.key, t);
+    if (lv <= 0) continue;
+    if (t.is_ultra && effLv < 60) continue;
     enabledCount++;
     const aid = Number(t.ability_id || 0);
-    const mv = t.max_vals || [0, 0, 0, 0];
+    const mv = resolveClientTalentVals(t, lv);
     const m1 = mv[0] || 0, m2 = mv[1] || 0, m3 = mv[2] || 0, m4 = mv[3] || 0;
     if (aid === 32) hpBonusPct += m1;
     else if (aid === 31) atkBonusPct += m1;
@@ -1484,8 +1943,8 @@ function getAllSelectableUnits() {
       rarity: "custom",
       rarity_label: "自製",
       scale: cu.scale || UNIT_RENDER_SCALE,
-      traits: [],
-      target_traits: [],
+      traits: Array.isArray(cu.traits) && cu.traits.length > 0 ? cu.traits : ((cu.abilities && cu.abilities.is_metal) ? ["metal"] : ["traitless"]),
+      target_traits: Array.isArray(cu.target_traits) ? cu.target_traits : [],
       abilities: cu.abilities || {},
       desc: "玩家於角色工坊自訂的專屬原創角色。",
       custom: true,
@@ -1646,26 +2105,36 @@ function inspectCat(item) {
     } else if (talents.length === 0) {
       talEl.innerHTML = `<div style="font-size:12px;color:#6c7d99;padding:4px 0;">此角色目前在官方 v15.6.1 尚無開放本能。</div>`;
     } else {
-      const dis = getDisabledTalentSet(item.key);
-      const enabledCnt = talents.filter(t => !dis.has(Number(t.idx))).length;
+      const enabledCnt = talents.filter(t => getUnitTalentLevel(item.key, t) > 0).length;
       const rowsHtml = talents.map(t => {
-        const isOn = !dis.has(Number(t.idx));
+        const maxLv = Math.max(1, Number(t.max_lv || 1));
+        const curLv = getUnitTalentLevel(item.key, t);
+        const isOn = curLv > 0;
+        const vals = isOn ? resolveClientTalentVals(t, curLv) : (t.max_vals || [0, 0, 0, 0]);
+        const sumText = formatClientTalentSummary(Number(t.ability_id || 0), vals, t.summary);
         const ultraTag = t.is_ultra ? `<span style="background:#7c3aed;color:#fff;font-size:10px;padding:1px 5px;border-radius:4px;margin-right:4px;font-weight:800;">超本能</span>` : "";
+        const stepperHtml = maxLv > 1 ? `
+          <span style="display:inline-flex;align-items:center;gap:3px;margin-left:auto;" onclick="event.preventDefault();event.stopPropagation();">
+            <button type="button" class="lv-btn muted" style="padding:1px 6px;font-size:11px;" onclick="adjustUnitTalentLevel('${item.key}', ${t.idx}, -1)">-</button>
+            <span style="min-width:44px;text-align:center;font-size:11px;font-weight:700;color:${isOn ? "#ffe066" : "#64748b"};">Lv.${curLv}/${maxLv}</span>
+            <button type="button" class="lv-btn muted" style="padding:1px 6px;font-size:11px;" onclick="adjustUnitTalentLevel('${item.key}', ${t.idx}, 1)">+</button>
+          </span>` : `<span style="margin-left:auto;font-size:11px;color:${isOn ? "#7bed9f" : "#64748b"};">Lv.${curLv}/1</span>`;
         return `
-          <label class="talent-toggle-row ${isOn ? "on" : "off"}">
+          <label class="talent-toggle-row ${isOn ? "on" : "off"}" style="display:flex;align-items:center;gap:6px;">
             <input type="checkbox" ${isOn ? "checked" : ""} onchange="toggleUnitTalent('${item.key}', ${t.idx}, this.checked)" />
-            <span class="talent-text">
+            <span class="talent-text" style="flex:1;">
               <span class="talent-title">${ultraTag}${t.name}</span>
-              <span class="talent-sub">${t.summary}</span>
+              <span class="talent-sub">${sumText}</span>
             </span>
+            ${stepperHtml}
           </label>
         `;
       }).join("");
       talEl.innerHTML = `
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
-          <span style="font-size:12px;font-weight:800;color:#ffd166;">本能調整選單（已開啟 ${enabledCnt}/${talents.length}）</span>
+          <span style="font-size:12px;font-weight:800;color:#ffd166;">本能等級選單（已開啟 ${enabledCnt}/${talents.length}）</span>
           <div style="display:flex;gap:4px;">
-            <button type="button" class="preset-btn" style="padding:2px 8px;font-size:11px;" onclick="setAllUnitTalents('${item.key}', true)">全開</button>
+            <button type="button" class="preset-btn" style="padding:2px 8px;font-size:11px;" onclick="setAllUnitTalents('${item.key}', true)">全滿</button>
             <button type="button" class="preset-btn" style="padding:2px 8px;font-size:11px;" onclick="setAllUnitTalents('${item.key}', false)">全關</button>
           </div>
         </div>
@@ -1820,7 +2289,11 @@ function applyDeckPreset(mode) {
 function sortDeckByCost() {
   const allItems = getAllSelectableUnits();
   const costMap = new Map(allItems.map(i => [i.key, i.cost]));
+  FORM_CAT_BY_KEY.forEach((rawSpec, fk) => {
+    if (!costMap.has(fk)) costMap.set(fk, buildScaledCatItem(rawSpec).cost);
+  });
   SELECTED_DECK.sort((a, b) => (costMap.get(a) || 0) - (costMap.get(b) || 0));
+  _lastComboDeckKey = "";
   renderDeckSelector();
   syncDeckIfInRoom();
   showToast("已依生產費用由低到高排序出陣編隊！");
@@ -2110,6 +2583,21 @@ function renderFormationPreview() {
   renderSkeletalRig(ctx, rigCode, formationPreviewAnim, previewFrame, pCanvas.width * 0.52, 150, previewScale, isEnemyRig);
 }
 
+const CU_TRAIT_KEYS = ["red", "floating", "black", "metal", "angel", "alien", "zombie", "relic", "aku", "traitless"];
+const CU_ABILITY_FLAGS = [
+  "strong", "massive_damage", "insane_damage", "resistant", "insanely_tough",
+  "base_destroyer", "zombie_killer", "extra_money", "wave_blocker", "surge_counter",
+  "wave_immune", "surge_immune", "explosion_immune", "freeze_immune", "slow_immune",
+  "kb_immune", "weaken_immune", "curse_immune", "warp_immune", "toxic_immune",
+];
+
+function setCuTargetTraits(checked) {
+  CU_TRAIT_KEYS.forEach(tr => {
+    const el = document.getElementById(`cuTarget_${tr}`);
+    if (el) el.checked = !!checked;
+  });
+}
+
 function renderCustomUnitLibrary() {
   const listEl = document.getElementById("customUnitLibraryList");
   if (!listEl) return;
@@ -2126,56 +2614,141 @@ function renderCustomUnitLibrary() {
       <button type="button">載入編輯</button>
     `;
     row.onclick = () => {
-      document.getElementById("cuName").value = cu.name || "";
-      document.getElementById("cuId").value = cu.key || cu.id || "";
-      document.getElementById("cuRig").value = cu.base_rig || "004_f";
-      document.getElementById("cuScale").value = cu.scale || 0.7;
-      document.getElementById("cuArea").value = cu.is_area_attack !== false ? "true" : "false";
-      document.getElementById("cuHp").value = cu.hp || 10000;
-      document.getElementById("cuAp").value = cu.ap || 2000;
-      document.getElementById("cuRange").value = cu.range || 250;
-      document.getElementById("cuSpeed").value = cu.speed || 20;
-      document.getElementById("cuCost").value = cu.cost || 400;
-      document.getElementById("cuCd").value = cu.cd_frames || 60;
+      const setVal = (id, val) => { const el = document.getElementById(id); if (el) el.value = String(val); };
+      const setChk = (id, val) => { const el = document.getElementById(id); if (el) el.checked = !!val; };
+      setVal("cuName", cu.name || "");
+      setVal("cuId", cu.key || cu.id || "");
+      setVal("cuRig", cu.base_rig || "004_f");
+      setVal("cuScale", cu.scale || 0.7);
+      setVal("cuArea", cu.is_area_attack !== false ? "true" : "false");
+      setVal("cuHp", cu.hp || 10000);
+      setVal("cuAp", cu.ap || 2000);
+      setVal("cuRange", cu.range || 250);
+      setVal("cuSpeed", cu.speed || 20);
+      setVal("cuCost", cu.cost || 400);
+      setVal("cuCd", cu.cd_frames || 60);
+      setVal("cuKbCount", cu.kb_count || 3);
+      setVal("cuPreAtk", cu.pre_atk_frames || 8);
+      setVal("cuTba", cu.tba_frames ?? 20);
       const ab = cu.abilities || {};
-      document.getElementById("cuWaveProb").value = ab.wave_prob || 0;
-      document.getElementById("cuWaveLvl").value = ab.wave_lvl || 2;
-      document.getElementById("cuCritProb").value = ab.crit_prob || 0;
-      document.getElementById("cuFreezeProb").value = ab.freeze_prob || 0;
-      document.getElementById("cuFreezeFrames").value = ab.freeze_frames || 60;
+      const ownTraits = Array.isArray(cu.traits) ? cu.traits : [];
+      setChk("cuOwnMetal", ownTraits.includes("metal") || ab.is_metal);
+      const tgtSet = new Set(Array.isArray(cu.target_traits) ? cu.target_traits : []);
+      CU_TRAIT_KEYS.forEach(tr => setChk(`cuTarget_${tr}`, tgtSet.has(tr)));
+      setVal("cuLdStart", ab.ld_start || 0);
+      setVal("cuLdRange", ab.ld_range || 0);
+      setVal("cuWaveProb", ab.wave_prob || 0);
+      setVal("cuWaveLvl", ab.wave_lvl || 2);
+      setChk("cuMiniWave", ab.mini_wave);
+      setVal("cuSurgeProb", ab.surge_prob || 0);
+      setVal("cuSurgeLvl", ab.surge_lvl || 1);
+      setChk("cuMiniSurge", ab.mini_surge);
+      setVal("cuSurgeStart", ab.surge_start || 200);
+      setVal("cuSurgeRange", ab.surge_range || 200);
+      setVal("cuExpProb", ab.explosion_prob || 0);
+      setVal("cuExpStart", ab.explosion_start || 200);
+      setVal("cuExpWidth", ab.explosion_width || 250);
+      setVal("cuCritProb", ab.crit_prob || 0);
+      setVal("cuSavageProb", ab.savage_blow_prob || 0);
+      setVal("cuSavageBoost", ab.savage_blow_boost || 200);
+      setVal("cuFreezeProb", ab.freeze_prob || 0);
+      setVal("cuFreezeFrames", ab.freeze_dur ?? ab.freeze_frames ?? 60);
+      setVal("cuSlowProb", ab.slow_prob || 0);
+      setVal("cuSlowFrames", ab.slow_dur ?? ab.slow_frames ?? 60);
+      setVal("cuKbProb", ab.kb_prob || 0);
+      setVal("cuBarrierBreak", ab.barrier_break_prob || 0);
+      setVal("cuShieldPierce", ab.shield_pierce_prob || 0);
+      setVal("cuWeakenProb", ab.weaken_prob || 0);
+      setVal("cuWeakenFrames", ab.weaken_dur ?? ab.weaken_frames ?? 90);
+      setVal("cuWeakenPct", ab.weaken_pct ?? 50);
+      setVal("cuCurseProb", ab.curse_prob || 0);
+      setVal("cuCurseFrames", ab.curse_dur ?? ab.curse_frames ?? 90);
+      setVal("cuStrHpPct", ab.strengthen_hp_pct || 0);
+      setVal("cuStrBoostPct", ab.strengthen_boost_pct || 100);
+      setVal("cuSurviveProb", ab.survive_prob || 0);
+      CU_ABILITY_FLAGS.forEach(fk => setChk(`cuAb_${fk}`, ab[fk]));
     };
     listEl.appendChild(row);
   });
 }
 
 async function saveCustomUnit() {
+  const num = (id, fb) => {
+    const el = document.getElementById(id);
+    const v = el ? parseInt(el.value, 10) : fb;
+    return Number.isNaN(v) ? fb : v;
+  };
+  const chk = (id) => {
+    const el = document.getElementById(id);
+    return !!(el && el.checked);
+  };
   const baseRig = document.getElementById("cuRig").value;
   const rigObj = RIGS[baseRig];
   const rigAtkMax = (rigObj && rigObj.anims && rigObj.anims.attack && rigObj.anims.attack.max_frame) || 24;
-  const preAtkFrames = Math.min(10, Math.max(2, rigAtkMax - 2));
+  const preAtkFrames = Math.max(1, num("cuPreAtk", Math.min(10, Math.max(2, rigAtkMax - 2))));
+  const tbaFrames = Math.max(0, num("cuTba", 20));
+  const kbCount = Math.max(1, num("cuKbCount", 3));
+  const ownMetal = chk("cuOwnMetal");
+  const targetTraits = CU_TRAIT_KEYS.filter(tr => chk(`cuTarget_${tr}`));
+  const abilities = {
+    is_metal: ownMetal,
+    ld_start: num("cuLdStart", 0),
+    ld_range: num("cuLdRange", 0),
+    wave_prob: num("cuWaveProb", 0),
+    wave_lvl: num("cuWaveLvl", 2),
+    mini_wave: chk("cuMiniWave"),
+    surge_prob: num("cuSurgeProb", 0),
+    surge_lvl: num("cuSurgeLvl", 1),
+    mini_surge: chk("cuMiniSurge"),
+    surge_start: num("cuSurgeStart", 200),
+    surge_range: num("cuSurgeRange", 200),
+    explosion_prob: num("cuExpProb", 0),
+    explosion_start: num("cuExpStart", 200),
+    explosion_width: num("cuExpWidth", 250),
+    crit_prob: num("cuCritProb", 0),
+    savage_blow_prob: num("cuSavageProb", 0),
+    savage_blow_boost: num("cuSavageBoost", 200),
+    freeze_prob: num("cuFreezeProb", 0),
+    freeze_frames: num("cuFreezeFrames", 60),
+    freeze_dur: num("cuFreezeFrames", 60),
+    slow_prob: num("cuSlowProb", 0),
+    slow_frames: num("cuSlowFrames", 60),
+    slow_dur: num("cuSlowFrames", 60),
+    kb_prob: num("cuKbProb", 0),
+    barrier_break_prob: num("cuBarrierBreak", 0),
+    shield_pierce_prob: num("cuShieldPierce", 0),
+    weaken_prob: num("cuWeakenProb", 0),
+    weaken_frames: num("cuWeakenFrames", 90),
+    weaken_dur: num("cuWeakenFrames", 90),
+    weaken_pct: num("cuWeakenPct", 50),
+    curse_prob: num("cuCurseProb", 0),
+    curse_frames: num("cuCurseFrames", 90),
+    curse_dur: num("cuCurseFrames", 90),
+    strengthen_hp_pct: num("cuStrHpPct", 0),
+    strengthen_boost_pct: num("cuStrBoostPct", 100),
+    survive_prob: num("cuSurviveProb", 0),
+  };
+  CU_ABILITY_FLAGS.forEach(fk => { abilities[fk] = chk(`cuAb_${fk}`); });
+
   const spec = {
     id: document.getElementById("cuId").value.trim() || `custom_${Date.now()}`,
     name: document.getElementById("cuName").value.trim() || "自製英雄貓",
     base_rig: baseRig,
     scale: parseFloat(document.getElementById("cuScale").value) || UNIT_RENDER_SCALE,
     is_area_attack: document.getElementById("cuArea").value === "true",
-    hp: parseInt(document.getElementById("cuHp").value, 10) || 10000,
-    ap: parseInt(document.getElementById("cuAp").value, 10) || 2000,
-    range: parseInt(document.getElementById("cuRange").value, 10) || 260,
-    speed: parseInt(document.getElementById("cuSpeed").value, 10) || 24,
-    cost: parseInt(document.getElementById("cuCost").value, 10) || 400,
-    cd_frames: parseInt(document.getElementById("cuCd").value, 10) || 60,
-    kb_count: 3,
+    hp: Math.max(1, num("cuHp", 10000)),
+    ap: Math.max(0, num("cuAp", 2000)),
+    range: Math.max(10, num("cuRange", 260)),
+    speed: Math.max(1, num("cuSpeed", 24)),
+    cost: Math.max(1, num("cuCost", 400)),
+    cd_frames: Math.max(60, num("cuCd", 60)),
+    kb_count: kbCount,
     pre_atk_frames: preAtkFrames,
-    tba_frames: 20,
+    tba_frames: tbaFrames,
     attack_anim_frames: Math.max(preAtkFrames + 2, rigAtkMax),
-    abilities: {
-      wave_prob: parseInt(document.getElementById("cuWaveProb").value, 10) || 0,
-      wave_lvl: parseInt(document.getElementById("cuWaveLvl").value, 10) || 2,
-      crit_prob: parseInt(document.getElementById("cuCritProb").value, 10) || 0,
-      freeze_prob: parseInt(document.getElementById("cuFreezeProb").value, 10) || 0,
-      freeze_frames: parseInt(document.getElementById("cuFreezeFrames").value, 10) || 60,
-    },
+    traits: ownMetal ? ["metal"] : ["traitless"],
+    target_traits: targetTraits,
+    abilities,
   };
 
   try {
@@ -2272,8 +2845,15 @@ async function createRoom(vsAi = false) {
         rich_cat: !!(document.getElementById("richCatCheckbox") && document.getElementById("richCatCheckbox").checked),
         sniper_cat: !!(document.getElementById("sniperCatCheckbox") && document.getElementById("sniperCatCheckbox").checked),
         cannon_type: selectedCannonType,
+        cannon_level: selectedCannonLevel,
+        castle_style: { ...selectedCastleStyle },
+        pvp_trait_mode: selectedPvpTraitMode,
+        pvp_ruleset: selectedPvpRuleset,
         talent_overrides: TALENT_OVERRIDES,
+        talent_levels: TALENT_LEVELS,
         talent_orbs: CAT_TALENT_ORBS,
+        base_levels: BASE_LEVEL_CFG,
+        treasures: TREASURE_CFG,
         custom_units: CUSTOM_UNITS,
       }),
     });
@@ -2281,6 +2861,8 @@ async function createRoom(vsAi = false) {
     if (data.ok) {
       enterBattleRoom(data.room_code, TEAM_CAT, data.state, data.player_token);
       showToast(vsAi ? `已開啟單人 AI 練習房（房號 ${data.room_code}）！` : `房間建立成功！請把房號【${data.room_code}】告訴朋友！`);
+    } else if (data && data.error) {
+      showToast(data.error);
     }
   } catch (err) {
     showToast("建立房間失敗: " + err.message);
@@ -2308,8 +2890,12 @@ async function joinRoomDirect(code) {
         deck: deckForPlayer(playerName),
         cat_levels: CAT_LEVEL_OVERRIDES,
         cannon_type: selectedCannonType,
+        castle_style: { ...selectedCastleStyle },
         talent_overrides: TALENT_OVERRIDES,
+        talent_levels: TALENT_LEVELS,
         talent_orbs: CAT_TALENT_ORBS,
+        base_levels: BASE_LEVEL_CFG,
+        treasures: TREASURE_CFG,
         custom_units: CUSTOM_UNITS,
       }),
     });
@@ -2369,6 +2955,8 @@ function enterBattleRoom(roomCode, team, initialState, token = "") {
   fxDodges = [];
   fxConjures = [];
   fxSniperShots = [];
+  fxSlowBursts = [];
+  fxBurrows = [];
   cameraShake = { timer: 0, intensity: 0, dx: 0, dy: 0 };
 
   // Position camera near our own castle initially at native 2-row 0.8897 zoom
@@ -2394,7 +2982,7 @@ function enterBattleRoom(roomCode, team, initialState, token = "") {
   switchTab("battle");
   AUDIO.playBGM("battle");
 
-  // Connect to SSE stream for 30 FPS updates
+  // Connect to SSE stream for 30 FPS updates with automatic polling fallback
   if (eventSource) {
     eventSource.close();
     eventSource = null;
@@ -2409,19 +2997,15 @@ function enterBattleRoom(roomCode, team, initialState, token = "") {
     return;
   }
 
-  try {
-    eventSource = new EventSource(`/api/room/stream?room=${encodeURIComponent(roomCode)}`);
-    eventSource.onmessage = ev => {
-      try {
-        const st = JSON.parse(ev.data);
-        onReceiveRoomState(st);
-      } catch (_) {}
-    };
-  } catch (e) {
-    // Fallback to fast polling
-    let lastEvId = 0;
+  const startPollFallback = () => {
+    if (pollTimer || !currentRoomCode) return;
+    let lastEvId = (roomState && roomState.last_event_id) || 0;
     pollTimer = setInterval(async () => {
-      if (!currentRoomCode) return;
+      if (!currentRoomCode) {
+        clearInterval(pollTimer);
+        pollTimer = null;
+        return;
+      }
       try {
         const r = await fetch(`/api/room/state?room=${encodeURIComponent(currentRoomCode)}&since=${lastEvId}`);
         if (r.ok) {
@@ -2431,6 +3015,24 @@ function enterBattleRoom(roomCode, team, initialState, token = "") {
         }
       } catch (_) {}
     }, 35);
+  };
+
+  try {
+    eventSource = new EventSource(`/api/room/stream?room=${encodeURIComponent(roomCode)}`);
+    eventSource.onmessage = ev => {
+      try {
+        const st = JSON.parse(ev.data);
+        onReceiveRoomState(st);
+      } catch (_) {}
+    };
+    eventSource.onerror = () => {
+      if (eventSource && eventSource.readyState === EventSource.CLOSED) {
+        eventSource = null;
+        startPollFallback();
+      }
+    };
+  } catch (e) {
+    startPollFallback();
   }
 }
 
@@ -2739,6 +3341,38 @@ function onReceiveRoomState(st) {
           maxLife: 18,
         });
         AUDIO.playSFX("hit");
+      } else if (ev.type === "slow") {
+        fxSlowBursts.push({
+          x: ev.x,
+          team: ev.team || 0,
+          age: 0,
+          maxLife: 18,
+        });
+      } else if (ev.type === "surge_counter") {
+        fxDodges.push({
+          x: ev.x,
+          team: ev.team || 0,
+          age: 0,
+          maxLife: 24,
+        });
+        fxSurges.push({
+          x: ev.x,
+          team: ev.team || 0,
+          lvl: 1,
+          isMini: false,
+          isCounter: true,
+          delay: 4,
+          maxLife: 20,
+          radius: 90,
+          age: 0,
+        });
+      } else if (ev.type === "burrow_down" || ev.type === "burrow_up" || ev.type === "corpse" || ev.type === "revive") {
+        fxBurrows.push({
+          x: ev.x,
+          kind: ev.type,
+          age: 0,
+          maxLife: 22,
+        });
       } else if (ev.type === "game_over") {
         AUDIO.stopBGM();
         if (ev.winner === myTeam) AUDIO.playSFX("victory");
@@ -3220,8 +3854,8 @@ function renderBattleScene() {
 
   const ratio1 = team1 ? Math.min(1, team1.cannon_charge / Math.max(1, team1.cannon_max)) : 0;
   const ratio0 = team0 ? Math.min(1, team0.cannon_charge / Math.max(1, team0.cannon_max)) : 0;
-  const topY1 = drawModularCatCastle(ctx, leftCastleX, true, team1 ? team1.cannon_anim : 0, ratio1, unitScale, team1 ? team1.cannon_type : "normal");
-  const topY0 = drawModularCatCastle(ctx, rightCastleX, false, team0 ? team0.cannon_anim : 0, ratio0, unitScale, team0 ? team0.cannon_type : "normal");
+  const topY1 = drawModularCatCastle(ctx, leftCastleX, true, team1 ? team1.cannon_anim : 0, ratio1, unitScale, team1 ? team1.cannon_type : "normal", team1 ? team1.castle_style : null);
+  const topY0 = drawModularCatCastle(ctx, rightCastleX, false, team0 ? team0.cannon_anim : 0, ratio0, unitScale, team0 ? team0.cannon_type : "normal", team0 ? team0.castle_style : null);
 
   // Official Castle HP Digits (img001_tw.png cuts, NO synthetic green health bar; skip when castle is off-screen)
   if (team1 && leftCastleX > -120 && leftCastleX < SCREEN_W + 120) {
@@ -3417,11 +4051,13 @@ const CANNON_TYPE_TO_CASTLE_CODE = {
   curseblast: "07",
 };
 
-function drawModularCatCastle(ctx, sx, isLeftTeam, cannonAnim, cannonRatio = 0, unitScale = UNIT_RENDER_SCALE * battleZoom, cannonType = "normal") {
+function drawModularCatCastle(ctx, sx, isLeftTeam, cannonAnim, cannonRatio = 0, unitScale = UNIT_RENDER_SCALE * battleZoom, cannonType = "normal", castleStyle = null) {
   const cCode = CANNON_TYPE_TO_CASTLE_CODE[cannonType] || "00";
-  const baseCand = cCode === "00" ? IMAGES.castle_base : loadImage(`castle_base_${cCode}`, `/assets/nyankoCastle_003_${cCode}.png`);
+  const fCode = (castleStyle && castleStyle.foundation) ? String(castleStyle.foundation).padStart(2, "0") : cCode;
+  const dCode = (castleStyle && castleStyle.decoration) ? String(castleStyle.decoration).padStart(2, "0") : cCode;
+  const baseCand = fCode === "00" ? IMAGES.castle_base : loadImage(`castle_base_${fCode}`, `/assets/nyankoCastle_003_${fCode}.png`);
   const turretCand = cCode === "00" ? IMAGES.castle_turret : loadImage(`castle_turret_${cCode}`, `/assets/nyankoCastle_000_${cCode}.png`);
-  const plaqueCand = cCode === "00" ? IMAGES.castle_plaque : loadImage(`castle_plaque_${cCode}`, `/assets/nyankoCastle_002_${cCode}.png`);
+  const plaqueCand = dCode === "00" ? IMAGES.castle_plaque : loadImage(`castle_plaque_${dCode}`, `/assets/nyankoCastle_002_${dCode}.png`);
   const baseImg = (baseCand && baseCand.complete && baseCand.naturalWidth > 0) ? baseCand : IMAGES.castle_base;
   const turretImg = (turretCand && turretCand.complete && turretCand.naturalWidth > 0) ? turretCand : IMAGES.castle_turret;
   const plaqueImg = (plaqueCand && plaqueCand.complete && plaqueCand.naturalWidth > 0) ? plaqueCand : IMAGES.castle_plaque;
@@ -3580,6 +4216,14 @@ function advanceClientFX30Fps() {
   for (let i = fxSniperShots.length - 1; i >= 0; i--) {
     fxSniperShots[i].age++;
     if (fxSniperShots[i].age >= fxSniperShots[i].maxLife) fxSniperShots.splice(i, 1);
+  }
+  for (let i = fxSlowBursts.length - 1; i >= 0; i--) {
+    fxSlowBursts[i].age++;
+    if (fxSlowBursts[i].age >= fxSlowBursts[i].maxLife) fxSlowBursts.splice(i, 1);
+  }
+  for (let i = fxBurrows.length - 1; i >= 0; i--) {
+    fxBurrows[i].age++;
+    if (fxBurrows[i].age >= fxBurrows[i].maxLife) fxBurrows.splice(i, 1);
   }
   if (cameraShake.timer > 0) {
     cameraShake.timer--;
@@ -4123,6 +4767,35 @@ function renderCombatFX(ctx, worldToScreenX, worldScale = BATTLE_WORLD_SCALE, un
     ctx.stroke();
     ctx.restore();
   }
+
+  // 17. Slow Blast Burst & Burrow/Revive Ground Effects
+  for (let i = fxSlowBursts.length - 1; i >= 0; i--) {
+    const sb = fxSlowBursts[i];
+    const sx = worldToScreenX(sb.x);
+    if (sx < -160 || sx > SCREEN_W + 160) continue;
+    const prog = sb.age / sb.maxLife;
+    ctx.save();
+    ctx.globalAlpha = Math.max(0, 1 - prog);
+    ctx.strokeStyle = "#38bdf8";
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(sx, GROUND_Y - 28 * zScale, (12 + prog * 34) * zScale, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
+  for (let i = fxBurrows.length - 1; i >= 0; i--) {
+    const br = fxBurrows[i];
+    const sx = worldToScreenX(br.x);
+    if (sx < -160 || sx > SCREEN_W + 160) continue;
+    const prog = br.age / br.maxLife;
+    ctx.save();
+    ctx.globalAlpha = Math.max(0, 1 - prog);
+    ctx.fillStyle = br.kind === "revive" ? "rgba(168, 85, 247, 0.72)" : "rgba(139, 69, 19, 0.72)";
+    ctx.beginPath();
+    ctx.ellipse(sx, GROUND_Y - 6 * zScale, (18 + prog * 26) * zScale, (6 + prog * 8) * zScale, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
 }
 
 function drawWorkerCostLeft(ctx, costVal, startX, y, isBright) {
@@ -4367,7 +5040,7 @@ function renderDeployBar(ctx, myHud) {
           ctx.strokeRect(cx + cw - 56, cy + ch - 23, 53, 20);
         }
 
-        // Dim card when on cooldown or insufficient money (skip dim if Conjure Spirit is ready!)
+        // Dim card when on cooldown, conjure locked, or insufficient money (skip dim if Conjure Spirit is ready!)
         if (card.conjure_ready) {
           ctx.save();
           ctx.strokeStyle = "#22d3ee";
@@ -4380,6 +5053,15 @@ function renderDeployBar(ctx, myHud) {
           ctx.fillStyle = "#e0f2fe";
           ctx.fillText("★ 召喚精靈", cx + cw / 2, cy + 16);
           ctx.restore();
+        } else if (card.conjure_locked) {
+          ctx.fillStyle = "rgba(0, 0, 0, 0.58)";
+          ctx.fillRect(cx + 2, cy + 2, cw - 4, ch - 4);
+          ctx.fillStyle = "rgba(30, 41, 59, 0.92)";
+          ctx.fillRect(cx + 4, cy + 4, cw - 8, 16);
+          ctx.font = "800 10px Microsoft JhengHei, sans-serif";
+          ctx.textAlign = "center";
+          ctx.fillStyle = "#cbd5e1";
+          ctx.fillText("場上限 1 隻", cx + cw / 2, cy + 15);
         } else if (!canBuy) {
           ctx.fillStyle = "rgba(0, 0, 0, 0.50)";
           ctx.fillRect(cx + 2, cy + 2, cw - 4, ch - 4);
@@ -4637,15 +5319,18 @@ function renderTopHud(ctx, st) {
     ctx.lineWidth = 1;
     ctx.strokeRect(px + 6, py + 6, pw - 12, ph - 12);
 
-    const isWin = st.winner === myTeam;
+    const isWin = isSpec ? (st.winner === TEAM_CAT) : (st.winner === myTeam);
     const totalSec = Math.max(0, Math.floor((st.frame || 0) / 30));
     const mmStr = String(Math.floor(totalSec / 60)).padStart(2, "0");
     const ssStr = String(totalSec % 60).padStart(2, "0");
 
     ctx.textAlign = "center";
     ctx.font = "900 34px Microsoft JhengHei, sans-serif";
-    ctx.fillStyle = isWin ? "#2ecc71" : "#ff4757";
-    ctx.fillText(isWin ? "勝利 VICTORY!" : "敗北 DEFEAT!", SCREEN_W / 2, py + 48);
+    ctx.fillStyle = isSpec ? "#fbbf24" : (isWin ? "#2ecc71" : "#ff4757");
+    const bannerTitle = isSpec
+      ? `${st.winner === TEAM_CAT ? (st.host_name || "P1") : (st.guest_name || "P2")} 勝利！`
+      : (isWin ? "勝利 VICTORY!" : "敗北 DEFEAT!");
+    ctx.fillText(bannerTitle, SCREEN_W / 2, py + 48);
 
     ctx.font = "700 13px Microsoft JhengHei, sans-serif";
     ctx.fillStyle = "#fde68a";
@@ -4713,25 +5398,34 @@ function renderTopHud(ctx, st) {
       }
     };
 
-    const myName = (myTeam === TEAM_CAT ? st.host_name : st.guest_name) || "我方";
-    const oppName = (myTeam === TEAM_CAT ? st.guest_name : st.host_name) || "對手";
-    drawTeamStatBox(myHud, `我方：${String(myName).slice(0, 10)}`, "#38bdf8", px + 26);
-    drawTeamStatBox(oppHud, `對手：${String(oppName).slice(0, 10)}`, "#fb7185", px + pw - 26 - 256);
+    const leftTag = isSpec ? "P1" : "我方";
+    const rightTag = isSpec ? "P2" : "對手";
+    const myName = ((isSpec || myTeam === TEAM_CAT) ? st.host_name : st.guest_name) || leftTag;
+    const oppName = ((isSpec || myTeam === TEAM_CAT) ? st.guest_name : st.host_name) || rightTag;
+    drawTeamStatBox(myHud, `${leftTag}：${String(myName).slice(0, 10)}`, "#38bdf8", px + 26);
+    drawTeamStatBox(oppHud, `${rightTag}：${String(oppName).slice(0, 10)}`, "#fb7185", px + pw - 26 - 256);
 
-    // One-Click Canvas Rematch Button (SCREEN_W/2 - 115 .. +115, y: 362 .. 404)
-    const rbx = SCREEN_W / 2 - 115, rby = py + 266, rbw = 230, rbh = 42;
-    const btnGrad = ctx.createLinearGradient(rbx, rby, rbx, rby + rbh);
-    btnGrad.addColorStop(0, "#fbbf24");
-    btnGrad.addColorStop(1, "#d97706");
-    ctx.fillStyle = btnGrad;
-    ctx.fillRect(rbx, rby, rbw, rbh);
-    ctx.strokeStyle = "#fef3c7";
-    ctx.lineWidth = 2;
-    ctx.strokeRect(rbx, rby, rbw, rbh);
-    ctx.textAlign = "center";
-    ctx.font = "900 17px Microsoft JhengHei, sans-serif";
-    ctx.fillStyle = "#111827";
-    ctx.fillText("🔄 一鍵再戰 (REMATCH)", SCREEN_W / 2, rby + 27);
+    // One-Click Canvas Rematch Button (Hidden for Spectators)
+    if (!isSpec) {
+      const rbx = SCREEN_W / 2 - 115, rby = py + 266, rbw = 230, rbh = 42;
+      const btnGrad = ctx.createLinearGradient(rbx, rby, rbx, rby + rbh);
+      btnGrad.addColorStop(0, "#fbbf24");
+      btnGrad.addColorStop(1, "#d97706");
+      ctx.fillStyle = btnGrad;
+      ctx.fillRect(rbx, rby, rbw, rbh);
+      ctx.strokeStyle = "#fef3c7";
+      ctx.lineWidth = 2;
+      ctx.strokeRect(rbx, rby, rbw, rbh);
+      ctx.textAlign = "center";
+      ctx.font = "900 17px Microsoft JhengHei, sans-serif";
+      ctx.fillStyle = "#111827";
+      ctx.fillText("🔄 一鍵再戰 (REMATCH)", SCREEN_W / 2, rby + 27);
+    } else {
+      ctx.textAlign = "center";
+      ctx.font = "700 14px Microsoft JhengHei, sans-serif";
+      ctx.fillStyle = "#94a3b8";
+      ctx.fillText("👁️ 觀戰模式（等待對戰雙方點擊再戰）", SCREEN_W / 2, py + 292);
+    }
     ctx.restore();
   }
 }

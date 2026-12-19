@@ -367,16 +367,15 @@ class TestBattleParityMechanics(unittest.TestCase):
         self.assertEqual(len(counter_surges_after), 1)
 
     def test_nyancombo_activation_and_effects(self):
-        # Deck with basic 5 cats: cat (0), tank_cat (1), gross_cat (3), cow_cat (4), axe_cat (2)
+        # Basic 5 cats active combo in NyancomboData.csv gives Worker Cat Initial Level +1 (disabled initial_money row is skipped)
         basic_deck = ["cat", "tank_cat", "axe_cat", "gross_cat", "cow_cat"]
         combo_sim = BattleSimulation(deck=basic_deck, base_levels={"wallet": 10})
-
-        # Native PONOS starts at 0 + Initial Money combo (+300) -> 300 yen (fits inside Lv 10 wallet cap)
-        self.assertEqual(combo_sim.wallet.money, 300)
-        # Default starting worker level is 1 -> becomes 1 + 1 = 2!
         self.assertEqual(combo_sim.wallet.level, 2)
-        # Verify nyancombo_activate event was emitted
         self.assertTrue(any(e.get("type") == "nyancombo_activate" for e in combo_sim.visual_events))
+
+        # Active Type 5 Initial Money combo (+300): 聖誕樹幹蛋糕貓 + 聖誕貓禮物
+        money_sim = BattleSimulation(deck=["cat_074_s", "cat_244_c"], base_levels={"wallet": 10})
+        self.assertEqual(money_sim.wallet.money, 300)
 
     def test_single_target_random_tie_breaker(self):
         """Verifies native ARM64 0x5c9158..0x5c92e4: random target selection among equidistant targets."""
@@ -666,7 +665,7 @@ class TestBattleParityMechanics(unittest.TestCase):
         self.assertTrue(doge_cb.is_cursed())
         self.assertEqual(doge_cb.curse_timer, 180)
 
-        # 6. Iron Wall Cannon
+        # 6. Iron Wall Cannon (scales with cannon_levels: Lv.30 -> 15 HP / 180f, Lv.1 -> 3 HP / 64f)
         sim_iw = BattleSimulation(cannon_type="iron_wall")
         sim_iw.cannon_charge = sim_iw.cannon_max_charge
         sim_iw.fire_cannon(TEAM_CAT)
@@ -675,8 +674,13 @@ class TestBattleParityMechanics(unittest.TestCase):
         self.assertIsNotNone(wall_unit)
         self.assertEqual(wall_unit.name, "鐵壁貓")
         self.assertTrue("metal" in wall_unit.traits)
-        self.assertEqual(wall_unit.hp, 3)
-        self.assertEqual(wall_unit.lifetime, 90)
+        self.assertEqual(wall_unit.hp, 15)
+        self.assertEqual(wall_unit.lifetime, 180)
+
+        sim_iw1 = BattleSimulation(cannon_type="iron_wall", cannon_levels={TEAM_CAT: 1, TEAM_ENEMY: 1})
+        sim_iw1.cannon_charge = sim_iw1.cannon_max_charge
+        sim_iw1.fire_cannon(TEAM_CAT)
+        self.assertEqual(sim_iw1.units[TEAM_CAT][1].hp, 3)
 
     def test_boss_death_sequence_and_slow_motion(self):
         """Verifies Boss enemy emergence flags, boss death event, and slow motion time dilation."""

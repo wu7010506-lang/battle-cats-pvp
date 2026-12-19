@@ -21,6 +21,7 @@ class WorkerCatWallet:
         initial_money: int = 0,
         efficiency_level: int = 1,
         wallet_level: int = 1,
+        combo_cap_mult: float = 1.0,
     ):
         self.level: int = 1  # In-battle Worker Cat Lv 1..8 (native 0-based: 0..7)
         self.max_level: int = self.MAX_IN_BATTLE_LEVEL
@@ -30,7 +31,7 @@ class WorkerCatWallet:
         self.tr3_centi: int = 0
         self.tr4_centi: int = 0
         self.combo_income_pct: int = 0
-        self.combo_wallet_pct: int = 0
+        self.combo_cap_mult: float = float(combo_cap_mult)
 
         self.income_multiplier: float = 1.0
         self.max_money_bonus: int = 0
@@ -77,6 +78,14 @@ class WorkerCatWallet:
         self.max_money_bonus = self.tr4_centi // 100
         self._update_level_stats()
 
+    @property
+    def combo_wallet_pct(self) -> int:
+        return round((self.combo_cap_mult - 1.0) * 100)
+
+    @combo_wallet_pct.setter
+    def combo_wallet_pct(self, value: int):
+        self.combo_cap_mult = 1.0 + int(value) / 100
+
     def set_combo_bonuses(self, income_pct: int = 0, wallet_pct: int = 0):
         """Applies Nyancombo worker income (type 8) & wallet cap (type 9) percentage boosts."""
         self.combo_income_pct = int(income_pct)
@@ -91,9 +100,8 @@ class WorkerCatWallet:
 
         # Native 0x4b1cc8: MaxWallet in centi-yen
         raw_max_centi = ((wk_lv * 5 + 10) * (up5 * 10000 + 10000)) // 10
-        self.max_money_centi = max(
-            0, ((raw_max_centi + self.tr4_centi) * (self.combo_wallet_pct + 100)) // 100
-        )
+        cap_basis_points = round(self.combo_cap_mult * 10_000)
+        self.max_money_centi = max(0, (raw_max_centi + self.tr4_centi) * cap_basis_points // 10_000)
         self.max_money = self.max_money_centi // 100
 
         # Native 0x4b1f74: WorkerCost in centi-yen

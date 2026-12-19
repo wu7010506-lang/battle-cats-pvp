@@ -1,21 +1,11 @@
 """
 Authentic Ponos Cat Combo (にゃんコンボ / Nyancombo) Evaluator.
 Parsed directly from NyancomboData.csv.
-Evaluates Row 1 (deck slots 0..4) to activate authentic team buffs:
-- Initial Money (Type 5: Sm +300, Med +500, Lg +1000)
-- Worker Cat Initial Level (Type 4: Sm +1, Med +2, Lg +3)
-- Attack Power Up (Type 0: Sm +10%, Med +15%, Lg +20%)
-- HP / Defense Up (Type 1: Sm +10%, Med +15%, Lg +20%)
-- Unit Speed Up (Type 2: Sm +10%, Med +15%)
-- Unit Cooldown Reduction (Type 7: Sm -26f, Med -52f)
-- Cannon Initial Charge (Type 3: Sm +20%, Med +30%, Lg +50%)
-- Cannon Power (Type 6: Sm +20%, Med +50%, Lg +100%)
-- Accounting Bounty Drop (Type 9: Sm +10%, Med +20%)
-- Castle HP (Type 10: Sm +20%, Med +50%, Lg +100%)
+Only the first five deck slots contribute to team bonuses.
 """
 
 import os
-from typing import List, Dict, Any, Optional, Tuple, Set
+from typing import List, Dict, Any, Optional, Tuple
 from ..core.official_data_parser import DEFAULT_OFFICIAL_DATA_DIR
 
 COMBO_NAMES = {
@@ -26,12 +16,20 @@ COMBO_NAMES = {
     4: ("工作狂貓初始等級", "worker_level"),
     5: ("初期所持金增加", "initial_money"),
     6: ("貓咪砲攻擊力", "cannon_power_mult"),
-    7: ("角色冷卻縮短", "cooldown_reduction"),
-    9: ("獲得金錢增加", "accounting_mult"),
+    7: ("貓咪砲充能加速", "cannon_recharge_pct"),
+    9: ("工作狂貓錢包上限", "wallet_cap_mult"),
     10: ("城堡體力增加", "castle_hp_mult"),
-    11: ("「善於攻擊」效果提升", "strong_boost"),
-    12: ("「超大傷害」效果提升", "massive_boost"),
-    13: ("「很耐打」效果提升", "resistant_boost"),
+    11: ("角色冷卻縮短", "cooldown_reduction"),
+    12: ("獲得金錢增加", "accounting_mult"),
+    14: ("「善於攻擊」效果提升", "strong_boost"),
+    15: ("「超大傷害」效果提升", "massive_boost"),
+    16: ("「很耐打」效果提升", "resistant_boost"),
+    17: ("「打飛敵人」效果提升", "kb_boost"),
+    18: ("「使動作變慢」效果提升", "slow_boost"),
+    19: ("「使動作停止」效果提升", "freeze_boost"),
+    20: ("「攻擊力下降」效果提升", "weaken_boost"),
+    21: ("「攻擊力上升」效果提升", "strengthen_boost"),
+    24: ("「會心一擊」機率提升", "crit_boost"),
 }
 
 COMBO_MAGNITUDES = {
@@ -43,12 +41,20 @@ COMBO_MAGNITUDES = {
     4: (1, 2, 3),               # Worker Cat Level
     5: (300, 500, 1000),        # Initial Money
     6: (0.20, 0.50, 1.00),      # Cannon Power
-    7: (26, 52, 78),            # Cooldown frames reduction
-    9: (0.10, 0.20, 0.30),      # Money Drop
-    10: (0.20, 0.50, 1.00),     # Castle HP
-    11: (0.10, 0.20, 0.30),     # Strong Boost
-    12: (0.10, 0.20, 0.30),     # Massive Boost
-    13: (0.10, 0.20, 0.30),     # Resistant Boost
+    7: (20, 30, 50),
+    9: (0.10, 0.20, 0.30),
+    10: (0.20, 0.50, 1.00),
+    11: (26, 52, 78),
+    12: (0.10, 0.20, 0.30),
+    14: (0.10, 0.20, 0.30),
+    15: (0.10, 0.20, 0.30),
+    16: (0.10, 0.20, 0.30),
+    17: (0.10, 0.20, 0.30),
+    18: (0.10, 0.20, 0.30),
+    19: (0.10, 0.20, 0.30),
+    20: (0.10, 0.20, 0.30),
+    21: (0.20, 0.30, 0.50),
+    24: (1, 2, 3),
 }
 
 SIZE_LABELS = {0: "小", 1: "中", 2: "大"}
@@ -109,7 +115,7 @@ class NyancomboManager:
                 if not line:
                     continue
                 parts = [int(p.strip()) for p in line.split(",") if p.strip().lstrip("-").isdigit()]
-                if len(parts) < 15:
+                if len(parts) < 15 or parts[1] == -1:
                     continue
                 combo_id = parts[0]
                 # Columns 3..12 are 5 slots of (unit_id, form)
@@ -136,19 +142,7 @@ class NyancomboManager:
         return active
 
     def calculate_combo_effects(self, active_combos: List[NyancomboRule]) -> Dict[str, Any]:
-        """
-        Aggregates effects:
-        - initial_money (int): extra starting wallet money
-        - worker_level (int): extra starting worker cat level
-        - atk_mult (float): atk multiplier (1.0 + sum of boosts)
-        - hp_mult (float): hp multiplier (1.0 + sum of boosts)
-        - spd_mult (float): speed multiplier (1.0 + sum of boosts)
-        - cooldown_reduction (int): frames reduced from cooldowns
-        - cannon_charge_rate (float): initial cannon charge fraction
-        - cannon_power_mult (float): cannon power multiplier
-        - accounting_mult (float): bounty money multiplier
-        - castle_hp_mult (float): castle hp multiplier
-        """
+        """Sum active bonuses, starting multipliers at one and additive boosts at zero."""
         effects: Dict[str, Any] = {
             "initial_money": 0,
             "worker_level": 0,
@@ -157,12 +151,20 @@ class NyancomboManager:
             "spd_mult": 1.0,
             "cooldown_reduction": 0,
             "cannon_charge_rate": 0.0,
+            "cannon_recharge_pct": 0,
+            "wallet_cap_mult": 1.0,
             "cannon_power_mult": 1.0,
             "accounting_mult": 1.0,
             "castle_hp_mult": 1.0,
             "strong_boost": 0.0,
             "massive_boost": 0.0,
             "resistant_boost": 0.0,
+            "kb_boost": 0.0,
+            "slow_boost": 0.0,
+            "freeze_boost": 0.0,
+            "weaken_boost": 0.0,
+            "strengthen_boost": 0.0,
+            "crit_boost": 0,
             "active_combos": [],
         }
 
@@ -174,17 +176,10 @@ class NyancomboManager:
                 "type": c.combo_type,
                 "magnitude": c.magnitude,
             })
-            if c.effect_key == "initial_money":
-                effects["initial_money"] += int(c.magnitude)
-            elif c.effect_key == "worker_level":
-                effects["worker_level"] += int(c.magnitude)
-            elif c.effect_key == "cooldown_reduction":
-                effects["cooldown_reduction"] += int(c.magnitude)
-            elif c.effect_key == "cannon_charge_rate":
-                effects["cannon_charge_rate"] = min(1.0, effects["cannon_charge_rate"] + float(c.magnitude))
-            elif c.effect_key in ("atk_mult", "hp_mult", "spd_mult", "cannon_power_mult", "accounting_mult", "castle_hp_mult"):
-                effects[c.effect_key] += float(c.magnitude)
-            elif c.effect_key in ("strong_boost", "massive_boost", "resistant_boost"):
-                effects[c.effect_key] += float(c.magnitude)
+            if c.effect_key in effects:
+                effects[c.effect_key] += c.magnitude
+
+        effects["cannon_charge_rate"] = min(1.0, effects["cannon_charge_rate"])
+        effects["cannon_recharge_pct"] = min(80, effects["cannon_recharge_pct"])
 
         return effects

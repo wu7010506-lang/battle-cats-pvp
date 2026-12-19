@@ -23,11 +23,17 @@ from ..core.constants import (
 )
 from ..core.unit_data import CAT_REGISTRY, ENEMY_REGISTRY, ROW_TO_ENEMY_KEY
 from ..core.damage_engine import NativeDamageEngine
+from ..core.official_data_parser import OfficialDataParser, compute_ponos_level_stat
 from .wallet import WorkerCatWallet
 from .deployer import CatDeployer
 from .enemy_spawner import StageWaveSpawner
 from .nyancombo import NyancomboManager
 from ..core.treasure_manager import TreasureManager
+
+_STANDARD_TRAITS = frozenset({"red", "floating", "black", "angel", "alien", "zombie", "relic", "aku", "traitless"})
+_DECORATION_RESISTS = {"slow": "01", "freeze": "03", "wave": "04", "surge": "05", "kb": "06", "curse": "07"}
+_FOUNDATIONS = frozenset(f"{n:02d}" for n in range(1, 8))
+
 
 class SimUnit:
     """Represents an active entity occupying one of the 51 slots in a team."""
@@ -113,6 +119,7 @@ class SimUnit:
         self.kb_total_frames = 0
         self.kb_elapsed = 0
         self.kb_distance = 0.0
+        self.kb_scale = 1.0
         self.is_dying = False
         # Native 0x5cbf84 / 0x5dbc18: TBA starts on last hit frame, overlapping backswing
         self.tba_timer = 0
@@ -189,7 +196,10 @@ class BattleSimulation:
         treasures: Optional[Dict[str, Any]] = None,
         p2_treasures: Optional[Dict[str, Any]] = None,
         cannon_type: Optional[str] = None,
-        cannon_types: Optional[Dict[int, str]] = None
+        cannon_types: Optional[Dict[int, str]] = None,
+        pvp_trait_mode: str = "authentic",
+        castle_styles: Optional[Dict[int, Dict[str, str]]] = None,
+        cannon_levels: Optional[Dict[int, int]] = None,
     ):
         self.stage_config = stage_config or StageWaveSpawner.get_default_stage()
         self.battlefield_length = self.stage_config.get("length", 3000)
@@ -197,6 +207,17 @@ class BattleSimulation:
         self.game_over = False
         self.winner: Optional[int] = None
         self.pvp_mode = pvp_mode
+        self.pvp_trait_mode = pvp_trait_mode
+        self.castle_styles = {}
+        self.cannon_levels = {}
+        styles, levels = castle_styles or {}, cannon_levels or {}
+        for team in (TEAM_CAT, TEAM_ENEMY):
+            style = styles.get(team, styles.get(str(team))) or {}
+            self.castle_styles[team] = {
+                key: str(style.get(key, "00")).zfill(2) for key in ("foundation", "decoration")
+            }
+            level = levels.get(team, levels.get(str(team), 30))
+            self.cannon_levels[team] = max(1, min(30, int(level)))
         self.rng = random.Random(rng_seed) if rng_seed is not None else random.Random(42)
         base_levels = base_levels or {}
 
@@ -281,29 +302,7 @@ class BattleSimulation:
         t1_tr = tr_mgr.calculate_battle_treasures(p2_treasures if p2_treasures is not None else (treasures if pvp_mode else {"eoc_chapters": 0, "trait_fruits": {}}))
         self.team_treasures = {TEAM_CAT: t0_tr, TEAM_ENEMY: t1_tr}
 
-        # Evaluate Nyancombos before Economy/Cannon init (so 0x47a29c/0x47a3a4 & AddMoney see exact active combos)
-        combo_mgr = NyancomboManager.get_instance()
-        def _resolve_deck_form(k: Any) -> Optional[Tuple[int, int]]:
-            if k is None:
-                return None
-            spec = k if isinstance(k, dict) else CAT_REGISTRY.get(k) or ENEMY_REGISTRY.get(k)
-            if not spec or not isinstance(spec, dict):
-                return None
-            cid = spec.get("id")
-            if cid is None or not isinstance(cid, int):
-                return None
-            tc = spec.get("texture_code", "")
-            form = 3 if "_u" in tc else (2 if "_s" in tc else (1 if "_c" in tc else 0))
-            return (cid, form)
-
-        t0_deck_forms = [_resolve_deck_form(k) for k in (deck or [])[:5]]
-        t0_eff = combo_mgr.calculate_combo_effects(combo_mgr.evaluate_deck(t0_deck_forms))
-        t1_eff = combo_mgr.calculate_combo_effects([])
-        if self.pvp_mode:
-            p2_deck_list = p2_deck if p2_deck is not None else deck
-            t1_deck_forms = [_resolve_deck_form(k) for k in (p2_deck_list or [])[:5]]
-            t1_eff = combo_mgr.calculate_combo_effects(combo_mgr.evaluate_deck(t1_deck_forms))
-        self.team_combo_effects = {TEAM_CAT: t0_eff, TEAM_ENEMY: t1_eff}
+        self.team_combo_effects: Dict[int, Dict[str, Any]] = {}
 
         # Symmetrical Cat Cannon Controllers (Native ARM64 0x47a29c & 0x47a3a4)
         cannon_charge_lv = base_levels.get("cannon_charge", 1)
@@ -314,24 +313,11 @@ class BattleSimulation:
         p2_pwr_lv = (p2_base_levels or {}).get("cannon_power", cannon_pwr_lv)
         p2_c_range_lv = (p2_base_levels or {}).get("cannon_range", c_range_lv)
 
-        self.cannon_max_charge: int = self._calc_cannon_max_charge(
-            self.cannon_types.get(TEAM_CAT, "normal"), c_range_lv, cannon_charge_lv, t0_tr,
-            combo_recharge_pct=int(round(t0_eff.get("cannon_recharge_pct", 0.0))),
-        )
-        self.p2_cannon_max_charge: int = self._calc_cannon_max_charge(
-            self.cannon_types.get(TEAM_ENEMY, "normal"), p2_c_range_lv, p2_charge_lv, t1_tr,
-            combo_recharge_pct=int(round(t1_eff.get("cannon_recharge_pct", 0.0))),
-        )
-        self.cannon_charge: int = self._calc_cannon_init_charge(
-            self.cannon_max_charge, int(round(t0_eff.get("cannon_charge_rate", 0.0) * 100))
-        )
-        self.p2_cannon_charge: int = (
-            self._calc_cannon_init_charge(
-                self.p2_cannon_max_charge, int(round(t1_eff.get("cannon_charge_rate", 0.0) * 100))
-            )
-            if self.pvp_mode
-            else 0
-        )
+        self._cannon_upgrades = {
+            TEAM_CAT: (c_range_lv, cannon_charge_lv),
+            TEAM_ENEMY: (p2_c_range_lv, p2_charge_lv),
+        }
+        self.cannon_charge = self.p2_cannon_charge = 0
 
         # Authentic PONOS Cat Cannon Range (DU = native / 4):
         # 2355 / 4 = 588.75 DU base at Lv 1, +101.25 DU / level (+405/4), Max Lv 10 = 6000 / 4 = 1500.0 DU
@@ -342,11 +328,11 @@ class BattleSimulation:
         self.cannon_range: float = self.cannon_ranges[TEAM_CAT]
         t0_base_pwr = 100 if (cannon_pwr_lv > 1 or "cannon_power" in base_levels) else 250
         t1_base_pwr = 100 if (p2_pwr_lv > 1 or "cannon_power" in (p2_base_levels or {})) else 250
-        self.cannon_powers = {
-            TEAM_CAT: int((t0_base_pwr + (cannon_pwr_lv - 1) * 50 + t0_tr["cannon_power_bonus"]) * t0_eff["cannon_power_mult"]),
-            TEAM_ENEMY: int((t1_base_pwr + (p2_pwr_lv - 1) * 50 + t1_tr["cannon_power_bonus"]) * t1_eff["cannon_power_mult"]),
+        self._base_cannon_powers = {
+            TEAM_CAT: t0_base_pwr + (cannon_pwr_lv - 1) * 50,
+            TEAM_ENEMY: t1_base_pwr + (p2_pwr_lv - 1) * 50,
         }
-        self.cannon_power: int = self.cannon_powers[TEAM_CAT]
+        self.cannon_powers: Dict[int, int] = {}
         self.cannon_anim_timer: Dict[int, int] = {TEAM_CAT: 0, TEAM_ENEMY: 0}
         self.active_cannon_waves: List[Dict[str, Any]] = []
         self.active_waves: List[Dict[str, Any]] = []
@@ -358,11 +344,27 @@ class BattleSimulation:
         t0_acct = base_levels.get("accounting", 1)
         t1_acct = (p2_base_levels or {}).get("accounting", 1)
         self.accounting_level = t0_acct
-        self.wallet_multipliers = {
-            TEAM_CAT: (t0_tr["bounty_mult"] + 0.05 * max(0, t0_acct - 1)) * t0_eff["accounting_mult"],
-            TEAM_ENEMY: (t1_tr["bounty_mult"] + 0.05 * max(0, t1_acct - 1)) * (t1_eff.get("accounting_mult", 1.0) if self.pvp_mode else 1.0),
+        self._accounting_levels = {TEAM_CAT: t0_acct, TEAM_ENEMY: t1_acct}
+        self.wallet_multipliers: Dict[int, float] = {}
+        # Apply EoC treasure, Cat Research (native 0x47aa0c: 6*(lv-1)f), and Nyancombo cooldown reduction to deployers
+        self.research_reductions = {
+            TEAM_CAT: 6 * max(0, int(base_levels.get("research", 1)) - 1),
+            TEAM_ENEMY: 6 * max(0, int((p2_base_levels or {}).get("research", 1)) - 1),
         }
-        self.wallet_multiplier = self.wallet_multipliers[TEAM_CAT]
+        for team in (TEAM_CAT, TEAM_ENEMY):
+            self.recalculate_team_bonuses(team)
+        t0_eff = self.team_combo_effects[TEAM_CAT]
+        t1_eff = self.team_combo_effects[TEAM_ENEMY]
+        self.cannon_charge: int = self._calc_cannon_init_charge(
+            self.cannon_max_charge, int(round(t0_eff.get("cannon_charge_rate", 0.0) * 100))
+        )
+        self.p2_cannon_charge: int = (
+            self._calc_cannon_init_charge(
+                self.p2_cannon_max_charge, int(round(t1_eff.get("cannon_charge_rate", 0.0) * 100))
+            )
+            if self.pvp_mode
+            else 0
+        )
 
         # Apply Treasure & Nyancombo bonuses to Castle HP & Wallet symmetrically
         teams_to_init = [TEAM_CAT, TEAM_ENEMY] if self.pvp_mode else [TEAM_CAT]
@@ -373,6 +375,8 @@ class BattleSimulation:
             castle_u.max_hp += tr["castle_hp_bonus"]
             if eff["castle_hp_mult"] != 1.0:
                 castle_u.max_hp = int(castle_u.max_hp * eff["castle_hp_mult"])
+            if self.castle_styles[t_id]["decoration"] == "02":
+                castle_u.max_hp = castle_u.max_hp * 110 // 100
             castle_u.hp = castle_u.max_hp
 
             w = self.wallets[t_id]
@@ -393,17 +397,6 @@ class BattleSimulation:
         self.sniper_enabled: Dict[int, bool] = {TEAM_CAT: False, TEAM_ENEMY: False}
         self.sniper_cooldown: Dict[int, int] = {TEAM_CAT: 90, TEAM_ENEMY: 90}
 
-        # Apply EoC treasure, Cat Research (native 0x47aa0c: 6*(lv-1)f), and Nyancombo cooldown reduction to deployers
-        self.research_reductions = {
-            TEAM_CAT: 6 * max(0, int(base_levels.get("research", 1)) - 1),
-            TEAM_ENEMY: 6 * max(0, int((p2_base_levels or {}).get("research", 1)) - 1),
-        }
-        t0_cd_reduct = t0_tr.get("cooldown_reduction", 0) + t0_eff.get("cooldown_reduction", 0) + self.research_reductions[TEAM_CAT]
-        self.deployer.apply_cooldown_reduction(t0_cd_reduct)
-        if self.pvp_mode:
-            t1_cd_reduct = t1_tr.get("cooldown_reduction", 0) + self.team_combo_effects[TEAM_ENEMY].get("cooldown_reduction", 0) + self.research_reductions[TEAM_ENEMY]
-            self.p2_deployer.apply_cooldown_reduction(t1_cd_reduct)
-
         # Frame Events for Renderer (preserved across pre-step user input & step())
         self.visual_events: List[Dict[str, Any]] = []
         self._pending_visual_events: List[Dict[str, Any]] = []
@@ -412,6 +405,45 @@ class BattleSimulation:
             self._emit_event({"type": "nyancombo_activate", "team": TEAM_CAT, "combos": t0_eff["active_combos"]})
         if self.pvp_mode and self.team_combo_effects[TEAM_ENEMY]["active_combos"]:
             self._emit_event({"type": "nyancombo_activate", "team": TEAM_ENEMY, "combos": self.team_combo_effects[TEAM_ENEMY]["active_combos"]})
+
+    def recalculate_team_bonuses(self, team: int):
+        """Refresh persistent bonuses without granting starting cash or levels again."""
+        deployer = self.deployers[team]
+        manager = NyancomboManager.get_instance()
+        row = []
+        if team == TEAM_CAT or self.pvp_mode:
+            for key in deployer.deck_keys[:5]:
+                spec = deployer._lookup_spec(key)
+                if not spec or not isinstance(spec.get("id"), int):
+                    continue
+                form = spec.get("form") or (spec.get("texture_code") or "").rsplit("_", 1)[-1]
+                row.append((spec["id"], {"c": 1, "s": 2, "u": 3}.get(form, 0)))
+        eff = manager.calculate_combo_effects(manager.evaluate_deck(row))
+        self.team_combo_effects[team] = eff
+        tr = self.team_treasures[team]
+        max_charge = self._calc_cannon_max_charge(
+            self.cannon_types.get(team, "normal"), *self._cannon_upgrades[team], tr,
+            combo_recharge_pct=eff["cannon_recharge_pct"],
+        )
+        power = self._base_cannon_powers[team] + tr["cannon_power_bonus"]
+        self.cannon_powers[team] = int(power * eff["cannon_power_mult"])
+        bounty = tr["bounty_mult"] + 0.05 * max(0, self._accounting_levels[team] - 1)
+        self.wallet_multipliers[team] = bounty * eff["accounting_mult"]
+        if team == TEAM_CAT:
+            self.cannon_max_charge = max_charge
+            self.cannon_charge = min(self.cannon_charge, max_charge)
+            self.cannon_power = self.cannon_powers[team]
+            self.wallet_multiplier = self.wallet_multipliers[team]
+        else:
+            self.p2_cannon_max_charge = max_charge
+            self.p2_cannon_charge = min(self.p2_cannon_charge, max_charge)
+
+        wallet = self.wallets[team]
+        wallet.combo_cap_mult = eff["wallet_cap_mult"]
+        wallet._update_level_stats()
+        deployer.apply_cooldown_reduction(
+            tr.get("cooldown_reduction", 0) + eff["cooldown_reduction"] + self.research_reductions[team]
+        )
 
     def _emit_event(self, ev: Dict[str, Any]):
         self.visual_events.append(ev)
@@ -517,11 +549,13 @@ class BattleSimulation:
             c_cat_x = self.get_castle(TEAM_CAT).pos_x
             wall_x = max(c_enemy_x + 40, min(c_cat_x - 40, wall_x))
 
+            lv = self.cannon_levels[team]
+            lifetime = 60 + 4 * lv
             free_slot = self.find_free_slot(team)
             if free_slot is not None:
                 wall_spec = {
                     "name": "鐵壁貓",
-                    "hp": 3,
+                    "hp": max(3, lv // 2),
                     "speed": 0,
                     "traits": ["metal"],
                     "abilities": {"is_metal": True, "kb_immune": True},
@@ -533,10 +567,9 @@ class BattleSimulation:
                     "attack_range": 0,
                     "attack_interval": 9999,
                     "is_custom": True,
-                    "lifetime": 90,
+                    "lifetime": lifetime,
                 }
                 iron_unit = SimUnit(team=team, slot=free_slot, unit_key="iron_wall_cat", spec=wall_spec, pos_x=wall_x)
-                iron_unit.lifetime = 90
                 self.units[team][free_slot] = iron_unit
 
             self._emit_event({
@@ -552,7 +585,7 @@ class BattleSimulation:
                 "type": "iron_wall",
                 "team": team,
                 "x": wall_x,
-                "duration": 90
+                "duration": lifetime
             })
             return True
 
@@ -652,6 +685,22 @@ class BattleSimulation:
     def get_castle(self, team: int) -> SimUnit:
         return self.units[team][SLOT_CASTLE]
 
+    def _remaining_effect_bps(self, unit: SimUnit, effect: str) -> int:
+        """Stack talent and decoration reductions multiplicatively in basis points."""
+        resist = min(90, max(0, int(unit.abilities.get(f"{effect}_resist", 0))))
+        decoration = self.castle_styles[unit.team].get("decoration", "00")
+        return (100 - resist) * (85 if decoration == _DECORATION_RESISTS.get(effect) else 100)
+
+    def _status_duration(self, target: SimUnit, effect: str, frames: int,
+                         combo: float = 0.0, fruit: bool = False) -> int:
+        boosted = frames * (100 + round(combo * 100)) * (120 if fruit else 100)
+        return max(1, boosted * self._remaining_effect_bps(target, effect) // 100_000_000)
+
+    def _resisted_damage(self, target: SimUnit, effect: str, damage: int) -> int:
+        if damage <= 0:
+            return 0
+        return max(1, damage * self._remaining_effect_bps(target, effect) // 10_000)
+
     def _knockback(self, u: SimUnit, kind: str = "kb", tr_kb_permille: int = 0) -> bool:
         """Starts an authentic PONOS interrupt knockback (KB_SPECS & native 0x5dd600 State 6).
         A unit already being knocked back is not restarted by an equal/shorter knockback."""
@@ -668,7 +717,9 @@ class BattleSimulation:
                 (base := ((12 - f) % 12) * 10) + (base * u.kb_tr_permille) // 1000
                 for f in range(1, 13)
             )
-            u.kb_distance = total_native / 4.0
+            boost = self.team_combo_effects[1 - u.team].get("kb_boost", 0.0)
+            u.kb_scale = (1.0 + boost) * self._remaining_effect_bps(u, "kb") / 10_000
+            u.kb_distance = total_native / 4.0 * u.kb_scale
         else:
             u.kb_distance = float(dist)
         u.kb_total_frames = int(frames)
@@ -700,36 +751,28 @@ class BattleSimulation:
         # Native 0x4c6340:58 checks 0x958fe8 targetability (skip units already in KB/death/warp)
         if u is None or u.slot == SLOT_CASTLE or not u.is_alive or u.is_in_knockback() or getattr(u, "is_dying", False) or getattr(u, "is_corpse", False) or getattr(u, "is_warped", False):
             return
+        killer_team = 1 - opp_team
+        lv = self.cannon_levels[killer_team]
+        c_pwr = self.cannon_powers[killer_team]
+        metal = "metal" in u.traits or u.abilities.get("is_metal", False)
         dmg = 0
         if ctype == "slow":
-            # Native 0x4c6340: 0 damage, 0 knockback, direct 120-frame Slow write
             if not u.abilities.get("slow_immune", False):
-                u.slow_timer = 120
+                u.slow_timer = self._status_duration(u, "slow", 4 * lv)
                 self._emit_event({"type": "slow", "x": u.pos_x, "team": opp_team})
 
         elif ctype == "curseblast":
-            # Native 0x4c6340: 0 damage, 0 knockback, direct 180-frame Curse write
             if not u.abilities.get("curse_immune", False):
-                u.curse_timer = 180
+                u.curse_timer = self._status_duration(u, "curse", 6 * lv)
                 self._emit_event({"type": "curse", "x": u.pos_x, "team": opp_team})
 
         elif ctype == "thunderbolt":
-            # Native 0x4c6340 + 0x5cbf84: direct 75-frame Freeze write; pauses attack windup without cancelling
-            c_pwr = self.cannon_powers.get(1 - opp_team, self.cannon_power)
             dmg = c_pwr
-            u.hp -= dmg
             if not u.abilities.get("freeze_immune", False):
-                u.freeze_timer = 75
-            self._emit_event({"type": "damage", "x": u.pos_x, "radius": u.radius, "damage": dmg, "team": opp_team, "target_id": f"{opp_team}_{u.slot}", "attacker_team": 1 - opp_team, "attacker_key": "__cannon__"})
+                u.freeze_timer = self._status_duration(u, "freeze", 75 * lv // 30)
 
         elif ctype == "waterblast":
-            # Native 0x4c6340 (type 4): integer permille of max_hp (30% vs Metal, 5% vs Non-Metal), no KB
-            if "metal" in u.traits or u.abilities.get("is_metal", False):
-                dmg = max(1, (u.max_hp * 300) // 1000)
-            else:
-                dmg = max(1, (u.max_hp * 50) // 1000)
-            u.hp -= dmg
-            self._emit_event({"type": "damage", "x": u.pos_x, "radius": u.radius, "damage": dmg, "team": opp_team, "target_id": f"{opp_team}_{u.slot}", "attacker_team": 1 - opp_team, "attacker_key": "__cannon__"})
+            dmg = max(1, u.max_hp * (30 if metal else 5) * lv // 3000)
 
         elif ctype == "holyblast":
             # Native Holyblast (type 5): unearth burrowing Zombies, 15% max HP + 3s Freeze vs Zombies (quarter power vs non-Zombies)
@@ -738,20 +781,16 @@ class BattleSimulation:
                 u.burrow_timer = 0
                 u.anim_state = "walk"
                 self._emit_event({"type": "burrow_up", "x": u.pos_x, "team": opp_team})
-            if "zombie" in u.traits:
-                dmg = max(1, (u.max_hp * 150) // 1000)
+            if not metal and ("zombie" in u.traits or self.pvp_trait_mode == "all_traits"):
+                dmg = max(1, u.max_hp * 15 * lv // 3000)
                 if not u.abilities.get("freeze_immune", False):
-                    u.freeze_timer = max(u.freeze_timer, 90)
+                    u.freeze_timer = max(u.freeze_timer, self._status_duration(u, "freeze", 3 * lv))
                 self._knockback(u, "cannon")
                 self._emit_event({"type": "knockback", "x": u.pos_x, "radius": u.radius, "team": opp_team, "kind": "cannon"})
             else:
-                c_pwr = self.cannon_powers.get(1 - opp_team, self.cannon_power)
                 dmg = max(1, c_pwr // 4)
-            u.hp -= dmg
-            self._emit_event({"type": "damage", "x": u.pos_x, "radius": u.radius, "damage": dmg, "team": opp_team, "target_id": f"{opp_team}_{u.slot}", "attacker_team": 1 - opp_team, "attacker_key": "__cannon__"})
 
         elif ctype == "breakerblast":
-            c_pwr = self.cannon_powers.get(1 - opp_team, self.cannon_power)
             if getattr(u, "aku_shield", 0) > 0:
                 u.aku_shield = 0
                 self._emit_event({"type": "shield_break", "x": u.pos_x, "team": opp_team})
@@ -759,42 +798,29 @@ class BattleSimulation:
                 u.barrier = 0
                 self._emit_event({"type": "barrier_break", "x": u.pos_x, "team": opp_team})
             dmg = max(1, c_pwr // 2)
-            u.hp -= dmg
             if not u.abilities.get("kb_immune", False):
                 self._knockback(u, "cannon")
                 self._emit_event({"type": "knockback", "x": u.pos_x, "radius": u.radius, "team": opp_team, "kind": "cannon"})
-            self._emit_event({"type": "damage", "x": u.pos_x, "radius": u.radius, "damage": dmg, "team": opp_team, "target_id": f"{opp_team}_{u.slot}", "attacker_team": 1 - opp_team, "attacker_key": "__cannon__"})
 
         else: # "normal"
             # Authentic PONOS Default Cat Cannon: wave blast knocks back even normally immune enemies,
             # but is completely blocked/nullified by wave_immune or wave_blocker!
             if u.abilities.get("wave_immune", False) or u.abilities.get("wave_blocker", False):
                 return
-            c_pwr = self.cannon_powers.get(1 - opp_team, self.cannon_power)
-            dmg = 1 if ("metal" in u.traits or u.abilities.get("is_metal")) else c_pwr
-            u.hp -= dmg
+            dmg = 1 if metal else self._resisted_damage(u, "wave", c_pwr)
             self._knockback(u, "cannon")
             self._emit_event({"type": "knockback", "x": u.pos_x, "radius": u.radius, "team": opp_team, "kind": "cannon"})
-            self._emit_event({"type": "damage", "x": u.pos_x, "radius": u.radius, "damage": dmg, "team": opp_team, "target_id": f"{opp_team}_{u.slot}", "attacker_team": 1 - opp_team, "attacker_key": "__cannon__"})
 
-        if u.hp <= 0 and u.slot != SLOT_CASTLE and not getattr(u, "is_dying", False):
-            u.hp = 0
-            u.is_alive = False
-            u.is_dying = True
-            u.freeze_timer = 0
-            u.slow_timer = 0
-            u.curse_timer = 0
-            self._knockback(u, "hitback")
-            self._emit_event({"type": "knockback", "x": u.pos_x, "radius": u.radius, "team": u.team, "kind": "hitback"})
-            if opp_team in self.wallets and u.money_drop > 0 and not getattr(u, "bounty_awarded", False):
-                u.bounty_awarded = True
-                bounty = int(u.money_drop * self.wallet_multipliers.get(opp_team, 1.0))
-                self.wallets[opp_team].add_money(bounty)
-            if getattr(u, "is_boss", False) and not getattr(u, "boss_death_triggered", False):
-                u.boss_death_triggered = True
-                self.slow_motion_timer = BOSS_DEATH_SLOWMO_FRAMES
-                self._emit_event({"type": "boss_death", "x": u.pos_x, "team": u.team, "name": u.name, "boss_name": u.name})
-        elif u.hp > 0 and dmg > 0:
+        if dmg > 0:
+            u.hp -= dmg
+            self._emit_event({
+                "type": "damage", "x": u.pos_x, "radius": u.radius, "damage": dmg,
+                "team": opp_team, "target_id": f"{opp_team}_{u.slot}",
+                "attacker_team": killer_team, "attacker_key": "__cannon__",
+            })
+        if u.hp <= 0:
+            self._finish_unit_death(u, killer_team)
+        elif dmg > 0:
             damage_taken = u.max_hp - u.hp
             expected_kbs = int(damage_taken // max(1.0, u.kb_threshold))
             if expected_kbs > u.kb_points_taken:
@@ -810,46 +836,39 @@ class BattleSimulation:
         return None
 
     def conjure_spirit(self, team: int, caster: SimUnit) -> bool:
-        """Triggers Conjure Spirit AoE summon for a unit with spirit_id (col 110)."""
-        if self.game_over or caster is None or not caster.is_alive or not caster.can_conjure:
+        """Resolve each spirit hit immediately without occupying another field slot."""
+        if self.game_over or caster is None or caster.team != team or not caster.is_alive or not caster.can_conjure:
             return False
-        caster.can_conjure = False
-        opp_team = 1 - team
         direction = -1 if team == TEAM_CAT else 1
-        strike_x = caster.pos_x + direction * 200.0
-        min_x, max_x = strike_x - 320.0, strike_x + 320.0
-        spirit_spec = CAT_REGISTRY.get(caster.spirit_id) or {}
-        spirit_ap = int(spirit_spec.get("attack_power", 0))
-        dmg = max(1, spirit_ap * 8) if spirit_ap > 0 else max(1, int(caster.attack_power * 1.5))
-
-        for s in range(1, MAX_UNITS_PER_TEAM):
-            u = self.units[opp_team][s]
-            if u and u.is_alive and not getattr(u, "is_burrowing", False) and not getattr(u, "is_corpse", False) and not getattr(u, "is_warped", False):
-                if min_x <= u.pos_x <= max_x:
-                    hit_dmg = 1 if ("metal" in u.traits or u.abilities.get("is_metal", False)) else dmg
-                    u.hp -= hit_dmg
-                    if not u.abilities.get("slow_immune", False):
-                        u.slow_timer = max(u.slow_timer, 90)
-                    if not u.abilities.get("kb_immune", False):
-                        self._knockback(u, "kb")
-                        self._emit_event({"type": "knockback", "x": u.pos_x, "radius": u.radius, "team": opp_team, "kind": "kb"})
-                    self._emit_event({
-                        "type": "damage", "x": u.pos_x, "radius": u.radius, "damage": hit_dmg,
-                        "is_crit": False, "is_savage": False, "team": opp_team,
-                        "target_is_castle": False, "target_id": f"{opp_team}_{u.slot}",
-                        "attacker_id": f"{team}_{caster.slot}", "attacker_team": team,
-                        "attacker_key": caster.key, "attacker_name": caster.name,
-                    })
-                    if u.hp <= 0:
-                        u.hp = 0
-                        u.is_alive = False
-                        u.is_dying = True
-                        self._knockback(u, "hitback")
+        base = OfficialDataParser.get_instance().get_spirit_spec(caster.spirit_id)
+        if base is not None:
+            level = int(caster.spec.get("level", 30))
+            brackets = base.get("level_brackets")
+            hits = [
+                {**hit, "damage": compute_ponos_level_stat(hit["damage"], level, brackets)}
+                for hit in base["attack_hits"]
+            ]
+            spec = {**base, "level": level, "attack_hits": hits, "attack_power": sum(h["damage"] for h in hits)}
+        else:
+            # Missing CSV: preserve the original 640 DU strike centered 200 DU ahead.
+            power = (CAT_REGISTRY.get(caster.spirit_id) or {}).get("attack_power", 0)
+            spec = {
+                "name": caster.name, "target_type": "area",
+                "attack_power": power * 8 if power > 0 else max(1, int(caster.attack_power * 1.5)),
+                "abilities": {"ld_start": -120, "ld_range": 640, "kb_prob": 100, "slow_prob": 100, "slow_dur": 90},
+            }
+        spirit = SimUnit(team, caster.slot, f"spirit_{caster.spirit_id}", spec, caster.pos_x)
+        if base is not None:
+            self._apply_unit_bonuses(spirit)
+        caster.can_conjure = False
+        for hit in spirit.attack_hits:
+            self._resolve_attack_hit(spirit, direction, hit, include_castle=False)
+        first = spirit.attack_hits[0]
+        center = first["ld_start"] + first["ld_range"] / 2 if first["ld_range"] else spirit.attack_range / 2
         self._emit_event({
-            "type": "conjure_spirit", "x": strike_x, "team": team,
+            "type": "conjure_spirit", "x": caster.pos_x + direction * center, "team": team,
             "spirit_id": caster.spirit_id, "name": caster.name,
         })
-        self._update_deaths_and_castles()
         return True
 
     def deploy_unit(self, team: int, deck_idx: int) -> bool:
@@ -857,8 +876,8 @@ class BattleSimulation:
         if self.game_over:
             return False
         for existing in self.units[team][1:]:
-            if existing is not None and existing.is_alive and existing.deck_slot_idx == deck_idx and existing.can_conjure:
-                return self.conjure_spirit(team, existing)
+            if existing and existing.is_alive and existing.deck_slot_idx == deck_idx and existing.spirit_id > 0:
+                return existing.can_conjure and self.conjure_spirit(team, existing)
         slot = self.find_free_slot(team)
         if slot is None:
             return False
@@ -873,10 +892,7 @@ class BattleSimulation:
             return False
 
         wallet.spend(cost)
-        combo_eff = self.team_combo_effects.get(team, {})
-        team_tr = self.team_treasures.get(team, {})
-        cd_reduct = combo_eff.get("cooldown_reduction", 0) + team_tr.get("cooldown_reduction", 0) + self.research_reductions.get(team, 0)
-        deployer.trigger_cooldown(deck_idx, reduction_frames=cd_reduct)
+        deployer.trigger_cooldown(deck_idx)
 
         unit_key = slot_info["key"]
         spec = slot_info["spec"]
@@ -886,25 +902,30 @@ class BattleSimulation:
         new_unit.deck_slot_idx = deck_idx
 
         if not spec.get("fixed_stats"):
-            tr_hp_mult = team_tr.get("cat_hp_mult", 1.0)
-            tr_atk_mult = team_tr.get("cat_atk_mult", 1.0)
-            tot_hp_mult = combo_eff.get("hp_mult", 1.0) * tr_hp_mult
-            tot_atk_mult = combo_eff.get("atk_mult", 1.0) * tr_atk_mult
-
-            if tot_hp_mult != 1.0:
-                new_unit.max_hp = max(1, int(new_unit.max_hp * tot_hp_mult))
-                new_unit.hp = new_unit.max_hp
-                new_unit.kb_threshold = max(1.0, float(new_unit.max_hp) / float(new_unit.knockback_max))
-            if tot_atk_mult != 1.0:
-                new_unit.attack_power = max(1, int(new_unit.attack_power * tot_atk_mult))
-                for h in new_unit.attack_hits:
-                    h["damage"] = max(1, int(h["damage"] * tot_atk_mult))
-            if combo_eff.get("spd_mult", 1.0) != 1.0:
-                new_unit.speed = max(1, int(new_unit.speed * combo_eff["spd_mult"]))
+            self._apply_unit_bonuses(new_unit)
         self.units[team][slot] = new_unit
 
         self._emit_event({"type": "spawn", "x": spawn_x, "team": team, "name": spec["name"], "key": new_unit.key})
         return True
+
+    def _apply_unit_bonuses(self, new_unit: SimUnit):
+        combo_eff = self.team_combo_effects[new_unit.team]
+        team_tr = self.team_treasures[new_unit.team]
+        tr_hp_mult = team_tr.get("cat_hp_mult", 1.0)
+        tr_atk_mult = team_tr.get("cat_atk_mult", 1.0)
+        tot_hp_mult = combo_eff.get("hp_mult", 1.0) * tr_hp_mult
+        tot_atk_mult = combo_eff.get("atk_mult", 1.0) * tr_atk_mult
+
+        if tot_hp_mult != 1.0:
+            new_unit.max_hp = max(1, int(new_unit.max_hp * tot_hp_mult))
+            new_unit.hp = new_unit.max_hp
+            new_unit.kb_threshold = max(1.0, float(new_unit.max_hp) / float(new_unit.knockback_max))
+        if tot_atk_mult != 1.0:
+            new_unit.attack_power = max(1, int(new_unit.attack_power * tot_atk_mult))
+            for h in new_unit.attack_hits:
+                h["damage"] = max(1, int(h["damage"] * tot_atk_mult))
+        if combo_eff.get("spd_mult", 1.0) != 1.0:
+            new_unit.speed = max(1, int(new_unit.speed * combo_eff["spd_mult"]))
 
     def spawn_cat(self, deck_idx: int) -> bool:
         """Player 1 requests deployment of cat unit at deck_idx on Team 0 (Right)."""
@@ -1115,11 +1136,8 @@ class BattleSimulation:
                             "target_is_castle": False, "target_id": f"{opp_t}_{target.slot}",
                             "attacker_team": s_team, "attacker_key": "__cannon__",
                         })
-                        if target.hp <= 0:
-                            target.hp = 0
-                            target.is_alive = False
-                            target.is_dying = True
-                            self._knockback(target, "hitback")
+                        if target.hp <= 0 and not self._try_survive(target):
+                            self._finish_unit_death(target, s_team)
                         self._emit_event({
                             "type": "sniper_shot", "team": s_team, "from_x": c_x, "to_x": target.pos_x, "damage": s_dmg
                         })
@@ -1135,6 +1153,16 @@ class BattleSimulation:
         self._update_deaths_and_castles()
         self._in_step = False
 
+    def _matches_trait(self, trait: str, unit: SimUnit) -> bool:
+        if unit.slot == SLOT_CASTLE:
+            return False
+        if self.pvp_trait_mode == "all_traits":
+            if "metal" in unit.traits or unit.abilities.get("is_metal"):
+                return trait == "metal"
+            if trait in _STANDARD_TRAITS:
+                return True
+        return trait in unit.traits
+
     def _can_unit_target_opponent(self, attacker: SimUnit, opp: SimUnit) -> bool:
         """Checks Attacks Only ability restriction (col 32), Soulstrike (col 98), and un-targetable states."""
         if opp.slot == SLOT_CASTLE:
@@ -1145,7 +1173,7 @@ class BattleSimulation:
         if getattr(opp, "is_burrowing", False) or getattr(opp, "is_dying", False) or getattr(opp, "is_warped", False) or opp.is_in_knockback():
             return False
         if not attacker.is_cursed() and attacker.abilities.get("attacks_only", False) and attacker.target_traits:
-            return any(t in opp.traits for t in attacker.target_traits)
+            return any(self._matches_trait(t, opp) for t in attacker.target_traits)
         return True
 
     def _get_target_interval(self, opp: SimUnit) -> Tuple[float, float]:
@@ -1226,7 +1254,7 @@ class BattleSimulation:
                         # Native 0x5dd600 State 6: decelerating ((12 - elapsed) % 12) * 10 native units (/4 -> DU), horizontal only
                         base_native = ((12 - unit.kb_elapsed) % 12) * 10
                         tr_permille = getattr(unit, "kb_tr_permille", 0)
-                        dx = ((base_native * tr_permille) // 1000 + base_native) / 4.0
+                        dx = ((base_native * tr_permille) // 1000 + base_native) / 4.0 * unit.kb_scale
                         unit.kb_y = 0.0
                     elif unit.kb_elapsed < total:
                         # Native 0x8b95b4 / 0x5dbc18: States 3 (24f), 5 (12f), 7 (48f) move on ticks 1..total-1 and exit on final tick when frame wraps to 0
@@ -1350,12 +1378,18 @@ class BattleSimulation:
                     else:
                         unit.anim_frame += 1.0
 
+    def _crit_probability(self, attacker: SimUnit) -> int:
+        base = int(attacker.abilities.get("crit_prob", 0))
+        if base <= 0:
+            return 0
+        return min(100, base + self.team_combo_effects[attacker.team].get("crit_boost", 0))
+
     def _roll_swing_procs(self, attacker: SimUnit) -> Dict[str, bool]:
         """Native ARM64 0x5da618: pre-rolls all proc abilities ONCE per attack hit execution
         and shares those booleans across every target, Wave segment, Surge tick, and Explosion ring."""
         ab = attacker.abilities
         def _roll(key: str) -> bool:
-            prob = ab.get(key, 0)
+            prob = self._crit_probability(attacker) if key == "crit_prob" else ab.get(key, 0)
             return bool(prob > 0 and self.rng.randint(1, 100) <= prob)
         bb_prob = ab.get("barrier_break_prob", ab.get("barrier_breaker_prob", 0))
         return {
@@ -1420,64 +1454,7 @@ class BattleSimulation:
                     if unit.windup_timer <= 0:
                         hit_idx = min(unit.current_hit_idx, len(unit.attack_hits) - 1)
                         hit_spec = unit.attack_hits[hit_idx]
-                        hit_damage = unit.attack_power if len(unit.attack_hits) == 1 else int(hit_spec.get("damage", unit.attack_power))
-                        use_ability = bool(hit_spec.get("use_ability", True))
-
-                        # Collect targets currently inside this hit's attack hitbox (0x5ce084)
-                        targets_in_hitbox = []
-                        for opp in self.units[opp_team]:
-                            if opp is not None and opp.is_alive and self._can_unit_target_opponent(unit, opp):
-                                in_box, dist = self._is_opp_in_attack_box(unit, opp, direction, hit_spec=hit_spec)
-                                if in_box:
-                                    targets_in_hitbox.append((dist, opp))
-
-                        targets_in_hitbox.sort(key=lambda t: t[0])
-
-                        if targets_in_hitbox:
-                            # Native 0x5da618: pre-roll proc booleans ONCE for this hit execution
-                            swing_procs = self._roll_swing_procs(unit) if use_ability else None
-
-                            if unit.target_type == "area":
-                                for _, target_entity in targets_in_hitbox:
-                                    self._apply_damage(
-                                        attacker=unit,
-                                        target=target_entity,
-                                        direction=direction,
-                                        hit_damage=hit_damage,
-                                        use_ability=use_ability,
-                                        swing_procs=swing_procs,
-                                    )
-                            else:
-                                # Native ARM64 0x5c9158..0x5c92e4: random tie-break among equidistant closest targets
-                                min_dist = targets_in_hitbox[0][0]
-                                tied_targets = [t[1] for t in targets_in_hitbox if abs(t[0] - min_dist) < 1e-6]
-                                primary_target: SimUnit = (
-                                    self.rng.choice(tied_targets) if len(tied_targets) > 1 else tied_targets[0]
-                                )
-                                self._apply_damage(
-                                    attacker=unit,
-                                    target=primary_target,
-                                    direction=direction,
-                                    hit_damage=hit_damage,
-                                    use_ability=use_ability,
-                                    swing_procs=swing_procs,
-                                )
-
-                            # Wave, Surge & Explosion attack proc once per swing on ability-enabled hits
-                            if use_ability:
-                                wave_prob = unit.abilities.get("wave_prob", 0)
-                                wave_lvl = unit.abilities.get("wave_lvl", 0)
-                                if wave_prob > 0 and wave_lvl > 0 and self.rng.randint(1, 100) <= wave_prob:
-                                    self._trigger_wave_attack(unit, opp_team, direction, wave_lvl, hit_damage=hit_damage, swing_procs=swing_procs)
-
-                                surge_prob = unit.abilities.get("surge_prob", 0)
-                                surge_lvl = unit.abilities.get("surge_lvl", 0)
-                                if surge_prob > 0 and surge_lvl > 0 and self.rng.randint(1, 100) <= surge_prob:
-                                    self._trigger_surge_attack(unit, opp_team, direction, surge_lvl, hit_damage=hit_damage, swing_procs=swing_procs)
-
-                                exp_prob = unit.abilities.get("explosion_prob", 0)
-                                if exp_prob > 0 and self.rng.randint(1, 100) <= exp_prob:
-                                    self._trigger_explosion_attack(unit, opp_team, direction, hit_damage=hit_damage, swing_procs=swing_procs)
+                        self._resolve_attack_hit(unit, direction, hit_spec)
 
                         # Advance to next hit in multi-hit combo or transition to backswing + start TBA
                         if unit.current_hit_idx + 1 < len(unit.attack_hits):
@@ -1527,6 +1504,53 @@ class BattleSimulation:
                     self._emit_event({
                         "type": "windup", "x": unit.pos_x, "team": unit.team
                     })
+
+    def _resolve_attack_hit(self, unit: SimUnit, direction: int, hit_spec: Dict[str, Any],
+                            include_castle: bool = True):
+        """Share hitboxes, per-hit proc rolls and secondary attacks with conjured spirits."""
+        opp_team = 1 - unit.team
+        hit_damage = unit.attack_power if len(unit.attack_hits) == 1 else int(hit_spec.get("damage", unit.attack_power))
+        use_ability = bool(hit_spec.get("use_ability", True))
+
+        # Collect targets currently inside this hit's attack hitbox (0x5ce084)
+        targets_in_hitbox = []
+        for opp in self.units[opp_team]:
+            if not include_castle and opp is not None and opp.slot == SLOT_CASTLE:
+                continue
+            if opp is not None and opp.is_alive and self._can_unit_target_opponent(unit, opp):
+                in_box, dist = self._is_opp_in_attack_box(unit, opp, direction, hit_spec=hit_spec)
+                if in_box:
+                    targets_in_hitbox.append((dist, opp))
+
+        targets_in_hitbox.sort(key=lambda t: t[0])
+        if not targets_in_hitbox:
+            return
+        swing_procs = self._roll_swing_procs(unit) if use_ability else None
+        if unit.target_type != "area":
+            min_dist = targets_in_hitbox[0][0]
+            tied = [entry for entry in targets_in_hitbox if abs(entry[0] - min_dist) < 1e-6]
+            targets_in_hitbox = [self.rng.choice(tied) if len(tied) > 1 else tied[0]]
+        for _, target in targets_in_hitbox:
+            self._apply_damage(
+                attacker=unit, target=target, direction=direction, hit_damage=hit_damage,
+                use_ability=use_ability, swing_procs=swing_procs,
+            )
+
+        # Wave, Surge & Explosion attack proc once per swing on ability-enabled hits
+        if use_ability:
+            wave_prob = unit.abilities.get("wave_prob", 0)
+            wave_lvl = unit.abilities.get("wave_lvl", 0)
+            if wave_prob > 0 and wave_lvl > 0 and self.rng.randint(1, 100) <= wave_prob:
+                self._trigger_wave_attack(unit, opp_team, direction, wave_lvl, hit_damage=hit_damage, swing_procs=swing_procs)
+
+            surge_prob = unit.abilities.get("surge_prob", 0)
+            surge_lvl = unit.abilities.get("surge_lvl", 0)
+            if surge_prob > 0 and surge_lvl > 0 and self.rng.randint(1, 100) <= surge_prob:
+                self._trigger_surge_attack(unit, opp_team, direction, surge_lvl, hit_damage=hit_damage, swing_procs=swing_procs)
+
+            exp_prob = unit.abilities.get("explosion_prob", 0)
+            if exp_prob > 0 and self.rng.randint(1, 100) <= exp_prob:
+                self._trigger_explosion_attack(unit, opp_team, direction, hit_damage=hit_damage, swing_procs=swing_procs)
 
     def _trigger_wave_attack(
         self,
@@ -1632,11 +1656,15 @@ class BattleSimulation:
         surge_lvl: int,
         hit_damage: Optional[int] = None,
         swing_procs: Optional[Dict[str, bool]] = None,
+        death_surge: bool = False,
     ):
         """Spawns an authentic PONOS Surge Attack (0x4c32c4): 15f delay, 20f interval x L ticks,
         10f linger, width 375 DU (half=187.5 DU), -62.5 DU hitbox offset."""
         s_start = int(attacker.abilities.get("surge_start", 150))
         s_range = int(attacker.abilities.get("surge_range", 300))
+        if death_surge:
+            s_start = int(attacker.abilities.get("death_surge_start", s_start))
+            s_range = int(attacker.abilities.get("death_surge_range", s_range))
         rnd_offset = self.rng.randint(0, max(0, s_range))
         surge_x = attacker.pos_x + direction * (s_start + rnd_offset)
         c_enemy_x = self.get_castle(TEAM_ENEMY).pos_x
@@ -1874,16 +1902,19 @@ class BattleSimulation:
                 return False
             if swing_procs is not None:
                 return bool(swing_procs.get(proc_key, False))
-            prob = attacker.abilities.get(prob_key, default_prob)
+            prob = self._crit_probability(attacker) if proc_key == "crit" else attacker.abilities.get(prob_key, default_prob)
             return bool(prob > 0 and self.rng.randint(1, 100) <= prob)
 
+        atk_combo = self.team_combo_effects[attacker.team]
+        def_combo = self.team_combo_effects[target.team]
         raw_damage = attacker.attack_power if hit_damage is None else hit_damage
 
         # 1. Strengthen ability when HP <= strengthen_hp_pct
         str_hp_pct = attacker.abilities.get("strengthen_hp_pct", 0)
         str_boost = attacker.abilities.get("strengthen_boost_pct", 0)
         if str_hp_pct > 0 and str_boost > 0 and attacker.hp <= (attacker.max_hp * str_hp_pct) // 100:
-            raw_damage = NativeDamageEngine.calculate_damage(raw_damage, 1000 + str_boost * 10)
+            bonus = round(str_boost * 10 * (1 + atk_combo.get("strengthen_boost", 0)))
+            raw_damage = NativeDamageEngine.calculate_damage(raw_damage, 1000 + bonus)
 
         # 2. Weaken status effect on attacker
         if attacker.is_weakened():
@@ -1898,8 +1929,9 @@ class BattleSimulation:
         target_tr = self.team_treasures.get(target.team, {})
         target_fruits = target_tr.get("trait_fruits", {})
 
-        trait_match = (target.slot != SLOT_CASTLE) and any(t in target.traits for t in attacker.target_traits)
-        has_fruit_atk = any(attacker_fruits.get(t, False) for t in target.traits if t in attacker.target_traits) if (target.slot != SLOT_CASTLE) else False
+        matched_traits = [t for t in attacker.target_traits if self._matches_trait(t, target)]
+        trait_match = bool(matched_traits)
+        has_fruit_atk = any(attacker_fruits.get(t, False) for t in matched_traits)
 
         if target.slot == SLOT_CASTLE and attacker.abilities.get("base_destroyer", False):
             raw_damage = NativeDamageEngine.calculate_damage(raw_damage, 4000) # 4x vs Castle
@@ -1908,11 +1940,11 @@ class BattleSimulation:
                 ins_permille = 6000 if has_fruit_atk else 5000
                 raw_damage = NativeDamageEngine.calculate_damage(raw_damage, ins_permille) # 5x or 6x Insane Damage
             elif attacker.abilities.get("massive_damage", False):
-                mas_permille = 4000 if has_fruit_atk else 3000
-                raw_damage = NativeDamageEngine.calculate_damage(raw_damage, mas_permille) # 3x or 4x Massive Damage
+                mas_permille = round((4000 if has_fruit_atk else 3000) * (1 + atk_combo.get("massive_boost", 0)))
+                raw_damage = NativeDamageEngine.calculate_damage(raw_damage, mas_permille)
             elif attacker.abilities.get("strong", False):
-                str_permille = 1800 if has_fruit_atk else 1500
-                raw_damage = NativeDamageEngine.calculate_damage(raw_damage, str_permille) # 1.5x or 1.8x Strong Against
+                str_permille = round((1800 if has_fruit_atk else 1500) * (1 + atk_combo.get("strong_boost", 0)))
+                raw_damage = NativeDamageEngine.calculate_damage(raw_damage, str_permille)
 
         if target.slot != SLOT_CASTLE and not attacker_cursed:
             if "colossus" in target.traits and attacker.abilities.get("colossus_slayer", False):
@@ -1921,8 +1953,9 @@ class BattleSimulation:
                 raw_damage = NativeDamageEngine.calculate_damage(raw_damage, 2500)  # Official PONOS 2.5x damage against Behemoths
 
         # Target's own Insanely Tough / Resistant / Strong defense against attacker's traits (disabled if target is cursed)
-        target_matches_attacker = (target.slot != SLOT_CASTLE) and any(t in attacker.traits for t in target.target_traits)
-        has_fruit_def = any(target_fruits.get(t, False) for t in attacker.traits if t in target.target_traits) if (target.slot != SLOT_CASTLE) else False
+        defensive_traits = [t for t in target.target_traits if self._matches_trait(t, attacker)]
+        target_matches_attacker = target.slot != SLOT_CASTLE and bool(defensive_traits)
+        has_fruit_def = any(target_fruits.get(t, False) for t in defensive_traits)
 
         if target_matches_attacker and not target_cursed:
             if target.abilities.get("insanely_tough", False):
@@ -1930,12 +1963,11 @@ class BattleSimulation:
                 raw_damage = max(1, raw_damage // div)
             elif target.abilities.get("resistant", False):
                 div = 5 if has_fruit_def else 4
-                raw_damage = max(1, raw_damage // div)
+                factor = max(0, 1000 - round(def_combo.get("resistant_boost", 0) * 1000))
+                raw_damage = max(1, raw_damage * factor // (1000 * div))
             elif target.abilities.get("strong", False):
-                if has_fruit_def:
-                    raw_damage = max(1, NativeDamageEngine.calculate_damage(raw_damage, 400)) # 0.4x damage taken with Trait Fruit
-                else:
-                    raw_damage = max(1, raw_damage // 2)  # 0.5x damage taken without Trait Fruit
+                factor = max(0, 1000 - round(def_combo.get("strong_boost", 0) * 1000))
+                raw_damage = max(1, raw_damage * (400 if has_fruit_def else 500) * factor // 1_000_000)
 
         if target.slot != SLOT_CASTLE and not target_cursed:
             if "colossus" in attacker.traits and target.abilities.get("colossus_slayer", False):
@@ -1950,7 +1982,7 @@ class BattleSimulation:
 
         # Talent Orb combat multipliers (matching target/attacker trait & non-cursed)
         atk_orb = attacker.abilities.get("talent_orb") if (target.slot != SLOT_CASTLE and not attacker_cursed) else None
-        if isinstance(atk_orb, dict) and atk_orb.get("trait") in target.traits:
+        if isinstance(atk_orb, dict) and self._matches_trait(atk_orb.get("trait"), target):
             o_eff = atk_orb.get("effect")
             o_gr = str(atk_orb.get("grade", "S")).upper()
             if o_eff == "atk_up":
@@ -1964,7 +1996,7 @@ class BattleSimulation:
                 raw_damage = NativeDamageEngine.calculate_damage(raw_damage, pm)
 
         def_orb = target.abilities.get("talent_orb") if (target.slot != SLOT_CASTLE and not target_cursed) else None
-        if isinstance(def_orb, dict) and def_orb.get("trait") in attacker.traits:
+        if isinstance(def_orb, dict) and self._matches_trait(def_orb.get("trait"), attacker):
             d_eff = def_orb.get("effect")
             d_gr = str(def_orb.get("grade", "S")).upper()
             if d_eff == "def_up" or (d_eff == "resistant_up" and (target.abilities.get("resistant", False) or target.abilities.get("insanely_tough", False))):
@@ -1982,6 +2014,12 @@ class BattleSimulation:
             raw_damage = NativeDamageEngine.calculate_damage(raw_damage, 1000 + savage_boost * 10)
 
         damage = NativeDamageEngine.calculate_damage(raw_damage, 1000)
+        if is_wave:
+            damage = self._resisted_damage(target, "wave", damage)
+        if is_surge:
+            damage = self._resisted_damage(target, "surge", damage)
+        if target.slot == SLOT_CASTLE and self.castle_styles[target.team].get("foundation") in _FOUNDATIONS:
+            damage = damage * 85 // 100
 
         # 5. Metal trait rule: takes 1 damage unless Critical Hit or Metal Killer (col 112: X% of current HP)
         if (target.slot != SLOT_CASTLE) and ("metal" in target.traits or target.abilities.get("is_metal", False)) and not is_crit:
@@ -1999,8 +2037,13 @@ class BattleSimulation:
             if target.abilities.get("dodge_prob", 0) > 0 and self.rng.randint(1, 100) <= target.abilities.get("dodge_prob", 0):
                 target.dodge_timer = int(target.abilities.get("dodge_dur", 0))
                 dodged = True
-        elif not target_cursed and "behemoth" in attacker.traits and target.abilities.get("behemoth_slayer", False):
-            if self.rng.randint(1, 100) <= 5:  # 5% innate dodge against Behemoth attacks
+        if not dodged and not target_cursed and "behemoth" in attacker.traits:
+            prob = int(target.abilities.get("behemoth_dodge_prob", 0))
+            if prob <= 0 and target.abilities.get("behemoth_slayer"):
+                prob = 5
+            if prob > 0 and self.rng.randint(1, 100) <= prob:
+                duration = int(target.abilities.get("behemoth_dodge_dur", 0))
+                target.dodge_timer = duration if duration > 0 else 30
                 dodged = True
         if dodged:
             self._emit_event({"type": "dodge", "x": target.pos_x, "team": target.team})
@@ -2044,19 +2087,11 @@ class BattleSimulation:
         if target.hp > 0 and not shield_or_barrier_blocked and target.slot != SLOT_CASTLE and toxic_hp_pct > 0 and not target.abilities.get("toxic_immune", False):
             if _proc_flag("toxic", "toxic_prob"):
                 toxic_damage = max(1, (target.max_hp * toxic_hp_pct) // 100)
+                toxic_damage = self._resisted_damage(target, "toxic", toxic_damage)
                 target.hp -= toxic_damage
                 self._emit_event({"type": "toxic", "x": target.pos_x, "team": target.team, "damage": toxic_damage})
 
-        # 8. Survive Lethal Strike check (Authentic PONOS: surviving lethal guarantees hitback to safety)
-        survive_prob = target.abilities.get("survive_prob", 0)
-        if target.hp <= 0 and target.slot != SLOT_CASTLE and not target.survived_lethal and survive_prob > 0:
-            if self.rng.randint(1, 100) <= survive_prob:
-                target.hp = 1
-                target.survived_lethal = True
-                self._knockback(target, "hitback")
-                self._emit_event({
-                    "type": "knockback", "x": target.pos_x, "radius": target.radius, "team": target.team, "kind": "hitback"
-                })
+        self._try_survive(target)
 
         # Check lethal blow flags for money drops and zombie killer
         if target.hp <= 0:
@@ -2095,24 +2130,20 @@ class BattleSimulation:
                 self._knockback(target, "kb", tr_kb_permille=tr_kb_permille)
                 self._emit_event({"type": "knockback", "x": target.pos_x, "radius": target.radius, "team": target.team, "kind": "kb"})
 
-            freeze_dur = attacker.abilities.get("freeze_dur", 0)
-            if freeze_dur > 0 and not target.abilities.get("freeze_immune", False) and _proc_flag("freeze", "freeze_prob"):
-                target.freeze_timer = int(freeze_dur)
-
-            slow_dur = attacker.abilities.get("slow_dur", 0)
-            if slow_dur > 0 and not target.abilities.get("slow_immune", False) and _proc_flag("slow", "slow_prob"):
-                target.slow_timer = int(slow_dur)
-
-            weaken_dur = attacker.abilities.get("weaken_dur", 0)
-            weaken_pct = attacker.abilities.get("weaken_pct", 50)
-            if weaken_dur > 0 and not target.abilities.get("weaken_immune", False) and _proc_flag("weaken", "weaken_prob"):
-                target.weaken_timer = int(weaken_dur)
-                target.weaken_pct = weaken_pct
-
-            curse_dur = attacker.abilities.get("curse_dur", 0)
-            if curse_dur > 0 and not target.abilities.get("curse_immune", False) and _proc_flag("curse", "curse_prob"):
-                target.curse_timer = int(curse_dur)
-                self._emit_event({"type": "curse", "x": target.pos_x, "team": target.team})
+            for effect in ("freeze", "slow", "weaken", "curse"):
+                duration = attacker.abilities.get(f"{effect}_dur", 0)
+                if duration <= 0 or target.abilities.get(f"{effect}_immune"):
+                    continue
+                if not _proc_flag(effect, f"{effect}_prob"):
+                    continue
+                frames = self._status_duration(
+                    target, effect, duration, atk_combo.get(f"{effect}_boost", 0), has_fruit_atk and trait_match
+                )
+                setattr(target, f"{effect}_timer", frames)
+                if effect == "weaken":
+                    target.weaken_pct = attacker.abilities.get("weaken_pct", 50)
+                elif effect == "curse":
+                    self._emit_event({"type": "curse", "x": target.pos_x, "team": target.team})
 
             if _proc_flag("warp", "warp_prob"):
                 if target.abilities.get("warp_blocker", False) or target.abilities.get("warp_immune", False):
@@ -2148,40 +2179,8 @@ class BattleSimulation:
                 self._emit_event({"type": "zombie_kill", "x": target.pos_x, "team": target.team})
                 self._emit_event({"type": "death", "x": target.pos_x, "team": target.team, "name": target.name})
                 return
-            ds_prob = int(target.abilities.get("death_surge_prob", 0))
-            ds_lvl = int(target.abilities.get("death_surge_lvl", 0))
-            if ds_prob > 0 and ds_lvl > 0 and self.rng.randint(1, 100) <= ds_prob:
-                t_dir = -1 if target.team == TEAM_CAT else 1
-                self._trigger_surge_attack(
-                    target, 1 - target.team, t_dir, ds_lvl, hit_damage=target.attack_power, swing_procs=None
-                )
-            target.hp = 0
-            target.is_alive = False
-            target.is_dying = True
-            target.freeze_timer = 0
-            target.slow_timer = 0
-            target.curse_timer = 0
-            self._knockback(target, "hitback")
-            self._emit_event({
-                "type": "knockback", "x": target.pos_x, "radius": target.radius, "team": target.team, "kind": "hitback"
-            })
-            opp_team = 1 - target.team
-            if opp_team in self.wallets and target.money_drop > 0 and not getattr(target, "bounty_awarded", False):
-                target.bounty_awarded = True
-                bounty = int(target.money_drop * self.wallet_multipliers.get(opp_team, 1.0))
-                if getattr(target, "killed_with_extra_money", False):
-                    bounty *= 2
-                self.wallets[opp_team].add_money(bounty)
-            if getattr(target, "is_boss", False) and not getattr(target, "boss_death_triggered", False):
-                target.boss_death_triggered = True
-                self.slow_motion_timer = BOSS_DEATH_SLOWMO_FRAMES
-                self._emit_event({
-                    "type": "boss_death",
-                    "x": target.pos_x,
-                    "team": target.team,
-                    "name": target.name,
-                    "boss_name": target.name
-                })
+            # Counter-surges can reuse the victim team's original attacker for proc rolls.
+            self._finish_unit_death(target, 1 - target.team)
         elif target.hp > 0:
             damage_taken = target.max_hp - target.hp
             expected_kbs = int(damage_taken // max(1.0, target.kb_threshold))
@@ -2191,6 +2190,58 @@ class BattleSimulation:
                 self._emit_event({
                     "type": "knockback", "x": target.pos_x, "radius": target.radius, "team": target.team, "kind": "hitback"
                 })
+
+    def _try_survive(self, target: SimUnit) -> bool:
+        if target.hp > 0 or target.slot == SLOT_CASTLE or target.survived_lethal:
+            return False
+        probability = target.abilities.get("survive_prob", 0)
+        if probability <= 0 or self.rng.randint(1, 100) > probability:
+            return False
+        target.hp = 1
+        target.survived_lethal = True
+        self._knockback(target, "hitback")
+        self._emit_event({
+            "type": "knockback", "x": target.pos_x, "radius": target.radius, "team": target.team, "kind": "hitback"
+        })
+        return True
+
+    def _finish_unit_death(self, target: SimUnit, killer_team: int):
+        """Resolve death effects and credit the killer once, regardless of the damage source."""
+        if target.is_dying or target.slot == SLOT_CASTLE:
+            return
+        ds_prob = int(target.abilities.get("death_surge_prob", 0))
+        ds_lvl = int(target.abilities.get("death_surge_lvl", 0))
+        if ds_prob > 0 and ds_lvl > 0 and self.rng.randint(1, 100) <= ds_prob:
+            t_dir = -1 if target.team == TEAM_CAT else 1
+            self._trigger_surge_attack(
+                target, 1 - target.team, t_dir, ds_lvl, hit_damage=target.attack_power, death_surge=True
+            )
+        target.hp = 0
+        target.is_alive = False
+        target.is_dying = True
+        target.freeze_timer = 0
+        target.slow_timer = 0
+        target.curse_timer = 0
+        self._knockback(target, "hitback")
+        self._emit_event({
+            "type": "knockback", "x": target.pos_x, "radius": target.radius, "team": target.team, "kind": "hitback"
+        })
+        if killer_team in self.wallets and target.money_drop > 0 and not getattr(target, "bounty_awarded", False):
+            target.bounty_awarded = True
+            bounty = int(target.money_drop * self.wallet_multipliers.get(killer_team, 1.0))
+            if getattr(target, "killed_with_extra_money", False):
+                bounty *= 2
+            self.wallets[killer_team].add_money(bounty)
+        if getattr(target, "is_boss", False) and not getattr(target, "boss_death_triggered", False):
+            target.boss_death_triggered = True
+            self.slow_motion_timer = BOSS_DEATH_SLOWMO_FRAMES
+            self._emit_event({
+                "type": "boss_death",
+                "x": target.pos_x,
+                "team": target.team,
+                "name": target.name,
+                "boss_name": target.name
+            })
 
     def _update_deaths_and_castles(self):
         """Authentic Battle_KillUnit (0x008b6f50): a unit whose HP reaches 0 performs its final
@@ -2237,28 +2288,7 @@ class BattleSimulation:
 
                 # Fallback: if unit has hp <= 0 but not yet marked dying (e.g. direct assignment in test)
                 if unit.is_alive and unit.hp <= 0:
-                    unit.hp = 0
-                    unit.is_alive = False
-                    unit.is_dying = True
-                    unit.freeze_timer = 0
-                    unit.slow_timer = 0
-                    unit.curse_timer = 0
-                    self._knockback(unit, "hitback")
-                    self._emit_event({
-                        "type": "knockback", "x": unit.pos_x, "radius": unit.radius, "team": unit.team, "kind": "hitback"
-                    })
-                    if opp_team in self.wallets and unit.money_drop > 0 and not getattr(unit, "bounty_awarded", False):
-                        unit.bounty_awarded = True
-                        bounty = int(unit.money_drop * self.wallet_multipliers.get(opp_team, 1.0))
-                        if getattr(unit, "killed_with_extra_money", False):
-                            bounty *= 2
-                        self.wallets[opp_team].add_money(bounty)
-                    if getattr(unit, "is_boss", False) and not getattr(unit, "boss_death_triggered", False):
-                        unit.boss_death_triggered = True
-                        self.slow_motion_timer = BOSS_DEATH_SLOWMO_FRAMES
-                        self._emit_event({
-                            "type": "boss_death", "x": unit.pos_x, "team": unit.team, "name": unit.name, "boss_name": unit.name
-                        })
+                    self._finish_unit_death(unit, opp_team)
 
         cat_castle = self.get_castle(TEAM_CAT)
         enemy_castle = self.get_castle(TEAM_ENEMY)

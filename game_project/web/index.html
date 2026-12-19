@@ -987,6 +987,35 @@
             <label for="hostCannonSelect">我方貓咪砲種類 (Ototo Cannon)</label>
             <select id="hostCannonSelect" onchange="setSelectedCannon(this.value)"></select>
           </div>
+          <div class="form-grid-3">
+            <div class="form-row">
+              <label for="hostCastleFoundationSelect">城堡土台 (減傷)</label>
+              <select id="hostCastleFoundationSelect" onchange="setSelectedCastlePart('foundation', this.value)"></select>
+            </div>
+            <div class="form-row">
+              <label for="hostCastleDecorationSelect">城堡裝飾 (抗性)</label>
+              <select id="hostCastleDecorationSelect" onchange="setSelectedCastlePart('decoration', this.value)"></select>
+            </div>
+            <div class="form-row">
+              <label for="hostCannonLevelSelect">貓砲等級 (Lv)</label>
+              <select id="hostCannonLevelSelect" onchange="setSelectedCannonLevel(this.value)">
+                <option value="30" selected>Lv.30 (滿級)</option>
+                <option value="20">Lv.20</option>
+                <option value="10">Lv.10</option>
+                <option value="1">Lv.1</option>
+              </select>
+            </div>
+          </div>
+          <div class="grid-2" style="gap:10px;margin-bottom:0;">
+            <div class="form-row">
+              <label for="pvpTraitModeSelect">PvP 屬性對位規則</label>
+              <select id="pvpTraitModeSelect" onchange="onPvpSettingChange()"></select>
+            </div>
+            <div class="form-row">
+              <label for="pvpRulesetSelect">對戰賽制</label>
+              <select id="pvpRulesetSelect" onchange="onPvpSettingChange()"></select>
+            </div>
+          </div>
           <div style="display:flex;flex-direction:column;gap:6px;margin-bottom:12px;">
             <label style="display:flex;align-items:center;gap:8px;font-size:12px;font-weight:800;color:#fde68a;background:#101726;border:1px solid #354768;padding:7px 11px;border-radius:9px;cursor:pointer;">
               <input type="checkbox" id="richCatCheckbox" style="accent-color:#f59e0b;width:16px;height:16px;" />
@@ -1025,6 +1054,16 @@
           <div class="form-row">
             <label for="joinCannonSelect">我方貓咪砲種類 (Ototo Cannon)</label>
             <select id="joinCannonSelect" onchange="setSelectedCannon(this.value)"></select>
+          </div>
+          <div class="grid-2" style="gap:10px;margin-bottom:0;">
+            <div class="form-row">
+              <label for="joinCastleFoundationSelect">城堡土台 (減傷)</label>
+              <select id="joinCastleFoundationSelect" onchange="setSelectedCastlePart('foundation', this.value)"></select>
+            </div>
+            <div class="form-row">
+              <label for="joinCastleDecorationSelect">城堡裝飾 (抗性)</label>
+              <select id="joinCastleDecorationSelect" onchange="setSelectedCastlePart('decoration', this.value)"></select>
+            </div>
           </div>
           <div class="btn-row" style="margin-bottom:14px;">
             <button class="btn btn-join" onclick="joinRoomByCode()">加入房間開始對戰</button>
@@ -1083,6 +1122,8 @@
             <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
               <label for="formationCannonSelect" style="font-size:12px;font-weight:800;color:#fde68a;white-space:nowrap;">貓咪砲：</label>
               <select id="formationCannonSelect" onchange="setSelectedCannon(this.value)" style="width:auto;padding:4px 9px;font-size:12px;"></select>
+              <select id="formationCastleFoundationSelect" onchange="setSelectedCastlePart('foundation', this.value)" title="城堡土台" style="width:auto;max-width:130px;padding:4px 7px;font-size:11px;"></select>
+              <select id="formationCastleDecorationSelect" onchange="setSelectedCastlePart('decoration', this.value)" title="城堡裝飾" style="width:auto;max-width:130px;padding:4px 7px;font-size:11px;"></select>
               <span id="syncRoomDeckStatus" style="color:#86efac;font-size:12px;font-weight:700;">開戰自動套用</span>
             </div>
           </div>
@@ -1101,6 +1142,58 @@
         </div>
 
         <div id="traitAbilityFilterBar" class="trait-ability-bar"></div>
+
+        <details id="baseProgressionPanel" class="base-progression-panel" style="margin:8px 0 12px;background:rgba(16,24,39,0.78);border:1px solid rgba(255,215,0,0.22);border-radius:10px;padding:8px 12px;">
+          <summary style="cursor:pointer;display:flex;align-items:center;justify-content:space-between;font-weight:700;color:var(--gold-bright);font-size:13px;">
+            <span>🏰 進階養成：主堡設施等級 / 篇寶物加成</span>
+            <span id="bpSummaryBadge" style="font-size:11px;font-weight:500;color:#9fb1cc;">主堡 MAX · 世界/未來全寶</span>
+          </summary>
+          <div style="margin-top:10px;display:flex;flex-wrap:wrap;gap:6px;align-items:center;">
+            <span style="font-size:11px;color:#9fb1cc;">快速預設：</span>
+            <button type="button" class="btn btn-sm" onclick="applyBasePreset('max')">全滿 MAX</button>
+            <button type="button" class="btn btn-sm" onclick="applyBasePreset('mid')">中手 Lv.20 / 2章</button>
+            <button type="button" class="btn btn-sm" onclick="applyBasePreset('low')">無寶 Lv.10</button>
+          </div>
+          <div class="form-grid-4" style="margin-top:10px;display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:8px;">
+            <div class="form-row"><label>主堡體力 (1-30)</label><input type="number" id="bpCastleHp" min="1" max="30" value="30" onchange="onBaseProgressionChange()" /></div>
+            <div class="form-row"><label>貓咪砲攻擊 (1-30)</label><input type="number" id="bpCannonPower" min="1" max="30" value="30" onchange="onBaseProgressionChange()" /></div>
+            <div class="form-row"><label>貓咪砲射程 (1-30)</label><input type="number" id="bpCannonRange" min="1" max="30" value="30" onchange="onBaseProgressionChange()" /></div>
+            <div class="form-row"><label>貓咪砲充能 (1-30)</label><input type="number" id="bpCannonCharge" min="1" max="30" value="30" onchange="onBaseProgressionChange()" /></div>
+            <div class="form-row"><label>工作狂貓效率 (1-30)</label><input type="number" id="bpWorkerCat" min="1" max="30" value="30" onchange="onBaseProgressionChange()" /></div>
+            <div class="form-row"><label>錢包上限 (1-30)</label><input type="number" id="bpWallet" min="1" max="30" value="30" onchange="onBaseProgressionChange()" /></div>
+            <div class="form-row"><label>研究力冷卻 (1-30)</label><input type="number" id="bpResearch" min="1" max="30" value="30" onchange="onBaseProgressionChange()" /></div>
+            <div class="form-row"><label>會計擊殺錢 (1-30)</label><input type="number" id="bpAccounting" min="1" max="30" value="30" onchange="onBaseProgressionChange()" /></div>
+          </div>
+          <div style="margin-top:10px;display:flex;flex-wrap:wrap;gap:12px;align-items:center;">
+            <div class="form-row" style="min-width:150px;">
+              <label>世界篇全金寶</label>
+              <select id="bpEocCh" onchange="onBaseProgressionChange()">
+                <option value="0">0 章</option>
+                <option value="1">1 章</option>
+                <option value="2">2 章</option>
+                <option value="3" selected>3 章 (MAX)</option>
+              </select>
+            </div>
+            <div class="form-row" style="min-width:150px;">
+              <label>未來篇全金寶</label>
+              <select id="bpItfCh" onchange="onBaseProgressionChange()">
+                <option value="0">0 章</option>
+                <option value="1">1 章</option>
+                <option value="2">2 章</option>
+                <option value="3" selected>3 章 (MAX)</option>
+              </select>
+            </div>
+            <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;font-size:12px;">
+              <span style="color:#9fb1cc;">屬性果實滿寶：</span>
+              <label><input type="checkbox" id="bpFruit_red" checked onchange="onBaseProgressionChange()" /> 紅敵</label>
+              <label><input type="checkbox" id="bpFruit_floating" checked onchange="onBaseProgressionChange()" /> 浮敵</label>
+              <label><input type="checkbox" id="bpFruit_black" checked onchange="onBaseProgressionChange()" /> 黑敵</label>
+              <label><input type="checkbox" id="bpFruit_angel" checked onchange="onBaseProgressionChange()" /> 天使</label>
+              <label><input type="checkbox" id="bpFruit_alien" checked onchange="onBaseProgressionChange()" /> 異星</label>
+              <label><input type="checkbox" id="bpFruit_zombie" checked onchange="onBaseProgressionChange()" /> 不死</label>
+            </div>
+          </div>
+        </details>
 
         <div class="formation-selector-layout">
           <div class="roster-cards-grid" id="deckChipsContainer"></div>
@@ -1141,6 +1234,7 @@
           <button type="button" id="cpuAutoBattleBtn" class="preset-btn" onclick="toggleCpuAutoBattle()" title="開啟後自動升級工作狂貓、出兵與發射貓咪砲">貓咪電腦：關</button>
           <button type="button" id="sniperToggleBtn" class="preset-btn" onclick="toggleBattleSniper()" title="切換狙擊手道具（每 10 秒擊退前線敵人）">狙擊手：關</button>
           <select id="battleBgSelect" onchange="changeBattleBackground(this.value)" title="即時切換對戰背景" style="width:auto;padding:6px 10px;font-size:12px;font-weight:800;"></select>
+          <select id="battleBgmSelect" onchange="changeBattleBgm(this.value)" title="切換戰鬥音樂 BGM" style="width:auto;padding:6px 10px;font-size:12px;font-weight:800;"></select>
           <select id="battleSpeedSelect" onchange="changeBattleSpeed(this.value)" style="width:auto;padding:6px 10px;font-size:12px;font-weight:800;">
             <option value="0.5">0.5x 慢動作</option>
             <option value="0.75">0.75x 稍慢</option>
@@ -1228,21 +1322,165 @@
             <div class="form-row"><label>冷卻 (30=1秒)</label><input type="number" id="cuCd" value="60" /></div>
           </div>
 
+          <div class="form-grid-4" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:8px;">
+            <div class="form-row"><label>KB 次數</label><input type="number" id="cuKbCount" min="1" value="3" /></div>
+            <div class="form-row"><label>前搖 (Pre-Atk 幀)</label><input type="number" id="cuPreAtk" min="1" value="8" /></div>
+            <div class="form-row"><label>攻擊間隔 (TBA 幀)</label><input type="number" id="cuTba" min="0" value="20" /></div>
+            <div class="form-row" style="display:flex;align-items:flex-end;padding-bottom:6px;">
+              <label style="display:flex;align-items:center;gap:6px;cursor:pointer;">
+                <input type="checkbox" id="cuOwnMetal" /> 自身鋼鐵屬性 (每次受傷1)
+              </label>
+            </div>
+          </div>
+
+          <div style="margin:8px 0;padding:8px 10px;background:rgba(255,255,255,0.04);border-radius:8px;">
+            <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;">
+              <span style="font-size:12px;font-weight:700;color:var(--gold-bright);">針對屬性 (Target Traits)</span>
+              <span style="display:flex;gap:6px;">
+                <button type="button" class="btn btn-sm" onclick="setCuTargetTraits(true)">全選</button>
+                <button type="button" class="btn btn-sm" onclick="setCuTargetTraits(false)">清空</button>
+              </span>
+            </div>
+            <div style="display:flex;flex-wrap:wrap;gap:8px;font-size:12px;">
+              <label><input type="checkbox" id="cuTarget_red" /> 紅敵</label>
+              <label><input type="checkbox" id="cuTarget_floating" /> 浮敵</label>
+              <label><input type="checkbox" id="cuTarget_black" /> 黑敵</label>
+              <label><input type="checkbox" id="cuTarget_metal" /> 鋼鐵</label>
+              <label><input type="checkbox" id="cuTarget_angel" /> 天使</label>
+              <label><input type="checkbox" id="cuTarget_alien" /> 異星</label>
+              <label><input type="checkbox" id="cuTarget_zombie" /> 不死</label>
+              <label><input type="checkbox" id="cuTarget_relic" /> 古代</label>
+              <label><input type="checkbox" id="cuTarget_aku" /> 惡魔</label>
+              <label><input type="checkbox" id="cuTarget_traitless" /> 無屬性</label>
+            </div>
+          </div>
+
           <div class="form-grid-3">
             <div class="form-row">
-              <label>波動機率% / 等級</label>
+              <label>遠方範圍 (起點 / 寬度, 0=關閉)</label>
               <div style="display:flex;gap:6px;">
-                <input type="number" id="cuWaveProb" value="100" style="width:55%;" />
-                <input type="number" id="cuWaveLvl" value="3" style="width:45%;" />
+                <input type="number" id="cuLdStart" value="0" style="width:50%;" />
+                <input type="number" id="cuLdRange" value="0" style="width:50%;" />
               </div>
             </div>
-            <div class="form-row"><label>暴擊機率 (%)</label><input type="number" id="cuCritProb" value="35" /></div>
+            <div class="form-row">
+              <label>波動機率% / 等級 / 小波動</label>
+              <div style="display:flex;gap:6px;align-items:center;">
+                <input type="number" id="cuWaveProb" value="100" style="width:40%;" />
+                <input type="number" id="cuWaveLvl" value="3" style="width:35%;" />
+                <label style="font-size:11px;white-space:nowrap;"><input type="checkbox" id="cuMiniWave" /> 小</label>
+              </div>
+            </div>
+            <div class="form-row">
+              <label>烈波機率% / 等級 / 小烈波</label>
+              <div style="display:flex;gap:6px;align-items:center;">
+                <input type="number" id="cuSurgeProb" value="0" style="width:40%;" />
+                <input type="number" id="cuSurgeLvl" value="1" style="width:35%;" />
+                <label style="font-size:11px;white-space:nowrap;"><input type="checkbox" id="cuMiniSurge" /> 小</label>
+              </div>
+            </div>
+          </div>
+
+          <div class="form-grid-3">
+            <div class="form-row">
+              <label>烈波區間 (起點 / 寬度)</label>
+              <div style="display:flex;gap:6px;">
+                <input type="number" id="cuSurgeStart" value="200" style="width:50%;" />
+                <input type="number" id="cuSurgeRange" value="200" style="width:50%;" />
+              </div>
+            </div>
+            <div class="form-row">
+              <label>爆波機率% / 起點 / 寬度</label>
+              <div style="display:flex;gap:4px;">
+                <input type="number" id="cuExpProb" value="0" style="width:34%;" />
+                <input type="number" id="cuExpStart" value="200" style="width:33%;" />
+                <input type="number" id="cuExpWidth" value="250" style="width:33%;" />
+              </div>
+            </div>
+            <div class="form-row">
+              <label>暴擊% / 渾身一擊% (倍率%)</label>
+              <div style="display:flex;gap:4px;">
+                <input type="number" id="cuCritProb" value="35" style="width:34%;" title="暴擊機率%" />
+                <input type="number" id="cuSavageProb" value="0" style="width:33%;" title="渾身一擊%" />
+                <input type="number" id="cuSavageBoost" value="200" style="width:33%;" title="渾身倍率%" />
+              </div>
+            </div>
+          </div>
+
+          <div class="form-grid-3">
             <div class="form-row">
               <label>冰凍機率% / 幀</label>
               <div style="display:flex;gap:6px;">
                 <input type="number" id="cuFreezeProb" value="50" style="width:50%;" />
                 <input type="number" id="cuFreezeFrames" value="60" style="width:50%;" />
               </div>
+            </div>
+            <div class="form-row">
+              <label>緩速機率% / 幀</label>
+              <div style="display:flex;gap:6px;">
+                <input type="number" id="cuSlowProb" value="0" style="width:50%;" />
+                <input type="number" id="cuSlowFrames" value="60" style="width:50%;" />
+              </div>
+            </div>
+            <div class="form-row">
+              <label>擊退% / 破盾% / 破惡魔盾%</label>
+              <div style="display:flex;gap:4px;">
+                <input type="number" id="cuKbProb" value="0" style="width:34%;" title="擊退機率%" />
+                <input type="number" id="cuBarrierBreak" value="0" style="width:33%;" title="破宇宙盾%" />
+                <input type="number" id="cuShieldPierce" value="0" style="width:33%;" title="破惡魔盾%" />
+              </div>
+            </div>
+          </div>
+
+          <div class="form-grid-3">
+            <div class="form-row">
+              <label>降攻機率% / 幀 / 剩餘% (50=減半)</label>
+              <div style="display:flex;gap:4px;">
+                <input type="number" id="cuWeakenProb" value="0" style="width:34%;" />
+                <input type="number" id="cuWeakenFrames" value="90" style="width:33%;" />
+                <input type="number" id="cuWeakenPct" value="50" style="width:33%;" />
+              </div>
+            </div>
+            <div class="form-row">
+              <label>詛咒機率% / 幀</label>
+              <div style="display:flex;gap:6px;">
+                <input type="number" id="cuCurseProb" value="0" style="width:50%;" />
+                <input type="number" id="cuCurseFrames" value="90" style="width:50%;" />
+              </div>
+            </div>
+            <div class="form-row">
+              <label>血線% / 增傷% / 死前存活%</label>
+              <div style="display:flex;gap:4px;">
+                <input type="number" id="cuStrHpPct" value="0" style="width:34%;" title="血量低於%觸發增傷" />
+                <input type="number" id="cuStrBoostPct" value="100" style="width:33%;" title="增加攻擊力%" />
+                <input type="number" id="cuSurviveProb" value="0" style="width:33%;" title="死前存活機率%" />
+              </div>
+            </div>
+          </div>
+
+          <div style="margin:8px 0;padding:8px 10px;background:rgba(255,255,255,0.04);border-radius:8px;">
+            <div style="font-size:12px;font-weight:700;color:var(--gold-bright);margin-bottom:6px;">屬性倍率 / 特殊能力 / 抗性無效</div>
+            <div style="display:flex;flex-wrap:wrap;gap:8px;font-size:12px;">
+              <label><input type="checkbox" id="cuAb_strong" /> 善於攻擊</label>
+              <label><input type="checkbox" id="cuAb_massive_damage" /> 超大傷害</label>
+              <label><input type="checkbox" id="cuAb_insane_damage" /> 極度傷害</label>
+              <label><input type="checkbox" id="cuAb_resistant" /> 很耐打</label>
+              <label><input type="checkbox" id="cuAb_insanely_tough" /> 超耐打</label>
+              <label><input type="checkbox" id="cuAb_base_destroyer" /> 攻城4x</label>
+              <label><input type="checkbox" id="cuAb_zombie_killer" /> 終結不死</label>
+              <label><input type="checkbox" id="cuAb_extra_money" /> 擊殺雙倍錢</label>
+              <label><input type="checkbox" id="cuAb_wave_blocker" /> 波動滅火</label>
+              <label><input type="checkbox" id="cuAb_surge_counter" /> 烈波反擊</label>
+              <label><input type="checkbox" id="cuAb_wave_immune" /> 波動無效</label>
+              <label><input type="checkbox" id="cuAb_surge_immune" /> 烈波無效</label>
+              <label><input type="checkbox" id="cuAb_explosion_immune" /> 爆波無效</label>
+              <label><input type="checkbox" id="cuAb_freeze_immune" /> 冰凍無效</label>
+              <label><input type="checkbox" id="cuAb_slow_immune" /> 緩速無效</label>
+              <label><input type="checkbox" id="cuAb_kb_immune" /> 擊退無效</label>
+              <label><input type="checkbox" id="cuAb_weaken_immune" /> 降攻無效</label>
+              <label><input type="checkbox" id="cuAb_curse_immune" /> 詛咒無效</label>
+              <label><input type="checkbox" id="cuAb_warp_immune" /> 傳送無效</label>
+              <label><input type="checkbox" id="cuAb_toxic_immune" /> 毒擊無效</label>
             </div>
           </div>
 
@@ -1273,6 +1511,6 @@
 
   <div class="toast" id="toastBox"></div>
 
-  <script src="/web/app.js?v=30"></script>
+  <script src="/web/app.js?v=32"></script>
 </body>
 </html>

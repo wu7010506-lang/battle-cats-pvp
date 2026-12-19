@@ -90,8 +90,8 @@ TRAIT_TALENT_MAP: Dict[int, str] = {
 }
 
 
-def _format_talent_summary(aid: int, max_vals: List[int]) -> str:
-    m1, m2, m3, m4 = max_vals[0], max_vals[1], max_vals[2], max_vals[3]
+def format_talent_summary(aid: int, vals: List[int]) -> str:
+    m1, m2, m3, m4 = vals[0], vals[1], vals[2], vals[3]
     if aid == 1:
         return f"+{m1}% 機率 / +{m2}F" if m1 else f"+{m2}F 降攻時間"
     if aid in (2, 3, 60):
@@ -132,6 +132,31 @@ def _format_talent_summary(aid: int, max_vals: List[int]) -> str:
     return "開啟"
 
 
+_format_talent_summary = format_talent_summary
+
+
+def resolve_talent_vals(talent: Dict[str, Any], level: int) -> List[int]:
+    """Interpolates PONOS talent parameter values (min_1..4 at Lv.1 .. max_1..4 at max_lv)."""
+    max_vals = [int(v) for v in (talent.get("max_vals") or [0, 0, 0, 0])]
+    while len(max_vals) < 4:
+        max_vals.append(0)
+    max_lv = max(1, int(talent.get("max_lv", 1)))
+    lv = int(level)
+    if lv <= 0:
+        return [0, 0, 0, 0]
+    if max_lv <= 1 or lv >= max_lv:
+        return max_vals[:4]
+    min_vals = [int(v) for v in (talent.get("min_vals") or max_vals)]
+    while len(min_vals) < 4:
+        min_vals.append(0)
+    span = max_lv - 1
+    step = lv - 1
+    return [
+        min_vals[i] + ((max_vals[i] - min_vals[i]) * step) // span
+        for i in range(4)
+    ]
+
+
 class TalentCatalog:
     """Singleton catalog of official PONOS Talents parsed from SkillAcquisition.csv."""
 
@@ -166,20 +191,25 @@ class TalentCatalog:
                     if aid <= 0:
                         continue
                     max_lv = max(1, int(row[base + 1].strip() or 1))
-                    # max values at max talent level: max_1..max_4 are at base+3, base+5, base+7, base+9
+                    # min_1..min_4 at base+2, +4, +6, +8; max_1..max_4 at base+3, +5, +7, +9
+                    mn1 = int(row[base + 2].strip() or 0)
                     m1 = int(row[base + 3].strip() or 0)
+                    mn2 = int(row[base + 4].strip() or 0)
                     m2 = int(row[base + 5].strip() or 0)
+                    mn3 = int(row[base + 6].strip() or 0)
                     m3 = int(row[base + 7].strip() or 0)
+                    mn4 = int(row[base + 8].strip() or 0)
                     m4 = int(row[base + 9].strip() or 0)
                     is_ultra = int(row[base + 13].strip() or 0) == 1
                     name = TALENT_NAMES_TW.get(aid, f"本能 #{aid}")
-                    summary = _format_talent_summary(aid, [m1, m2, m3, m4])
+                    summary = format_talent_summary(aid, [m1, m2, m3, m4])
                     talents.append({
                         "idx": len(talents),
                         "ability_id": aid,
                         "name": name,
                         "summary": summary,
                         "max_lv": max_lv,
+                        "min_vals": [mn1, mn2, mn3, mn4],
                         "max_vals": [m1, m2, m3, m4],
                         "is_ultra": is_ultra,
                         "default_enabled": True,
@@ -191,19 +221,33 @@ class TalentCatalog:
         return [dict(t) for t in self.by_uid.get(uid, [])]
 
 
+RESISTANCE_TALENTS = {
+    18: "weaken_resist", 19: "freeze_resist", 20: "slow_resist", 21: "kb_resist",
+    22: "wave_resist", 30: "curse_resist", 52: "toxic_resist", 54: "surge_resist",
+}
+
+
 def apply_talents_to_spec(
     spec: Dict[str, Any],
     disabled_indices: Optional[set] = None,
+    unit_level: Optional[int] = None,
+    form: Optional[str] = None,
+    talent_levels: Optional[Dict[Any, int]] = None,
 ) -> Dict[str, Any]:
     """
-    Applies all enabled official PONOS Talents (at max talent level) to an already level-scaled unit spec.
+    Applies enabled official PONOS Talents (at per-talent configured level or max level) to a level-scaled spec.
     `disabled_indices` is an optional set of talent `idx` integers turned OFF by the player.
+    `talent_levels` optionally maps talent `idx` -> 0..max_lv (0 disables that talent).
     """
+    eff_form = form if form is not None else spec.get("form")
+    if eff_form in ("f", "c"):
+        return spec
     talents = spec.get("talents")
     if not talents:
         return spec
 
     disabled = disabled_indices or set()
+    lv_map = {int(k): int(v) for k, v in talent_levels.items()} if isinstance(talent_levels, dict) else {}
     out = dict(spec)
     ab = dict(spec.get("abilities") or {})
     target_traits = list(spec.get("target_traits") or [])
@@ -213,16 +257,28 @@ def apply_talents_to_spec(
     atk_bonus_pct = 0
 
     for t in talents:
-        if t.get("idx") in disabled:
+        t_idx = int(t.get("idx", 0))
+        if t_idx in lv_map:
+            t_lv = lv_map[t_idx]
+            if t_lv <= 0:
+                continue
+            mv = resolve_talent_vals(t, t_lv)
+        elif t_idx in disabled:
+            continue
+        else:
+            mv = t.get("max_vals", [0, 0, 0, 0])
+        if t.get("is_ultra") and unit_level is not None and int(unit_level) < 60:
             continue
         aid = int(t.get("ability_id", 0))
-        mv = t.get("max_vals", [0, 0, 0, 0])
         m1 = mv[0] if len(mv) > 0 else 0
         m2 = mv[1] if len(mv) > 1 else 0
         m3 = mv[2] if len(mv) > 2 else 0
         m4 = mv[3] if len(mv) > 3 else 0
 
-        if aid == 32:  # HP Up %
+        if aid in RESISTANCE_TALENTS:
+            key = RESISTANCE_TALENTS[aid]
+            ab[key] = min(90, int(ab.get(key, 0)) + m1)
+        elif aid == 32:  # HP Up %
             hp_bonus_pct += m1
         elif aid == 31:  # ATK Up %
             atk_bonus_pct += m1

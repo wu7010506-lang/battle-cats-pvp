@@ -36,12 +36,28 @@ class CustomUnitLoader:
         default_anim_len = rig_ref.get("attack_anim_len", max(default_windup + 3, 15))
 
         abilities = dict(data.get("abilities", {}))
-        if "freeze_frames" in abilities and "freeze_dur" not in abilities:
-            abilities["freeze_dur"] = int(abilities["freeze_frames"])
+        for src_k, dst_k in (
+            ("freeze_frames", "freeze_dur"),
+            ("slow_frames", "slow_dur"),
+            ("weaken_frames", "weaken_dur"),
+            ("curse_frames", "curse_dur"),
+        ):
+            if src_k in abilities and dst_k not in abilities:
+                abilities[dst_k] = int(abilities[src_k])
+        if abilities.get("weaken_prob", 0) > 0 and not abilities.get("weaken_pct"):
+            abilities["weaken_pct"] = 50
+        traits = [str(t) for t in (data.get("traits") or []) if t]
+        if abilities.get("is_metal") and "metal" not in traits:
+            traits.append("metal")
+        if not traits:
+            traits = ["traitless"]
+        target_traits = [str(t) for t in (data.get("target_traits") or []) if t]
 
         data_copy = dict(data)
         data_copy["key"] = key
         data_copy["base_rig"] = base_rig
+        data_copy["traits"] = traits
+        data_copy["target_traits"] = target_traits
         CustomUnitLoader.LOADED_RAW_SPECS[key] = data_copy
 
         spec_dict = {
@@ -61,8 +77,8 @@ class CustomUnitLoader:
             "attack_interval": int(data.get("tba_frames", data.get("attack_interval", 30))),
             "attack_anim_len": int(data.get("attack_anim_frames", data.get("attack_anim_len", default_anim_len))),
             "texture_code": base_rig,
-            "traits": list(data.get("traits", [])),
-            "target_traits": list(data.get("target_traits", [])),
+            "traits": traits,
+            "target_traits": target_traits,
             "abilities": abilities,
             "is_custom": True,
             "render_scale": float(data.get("scale", data.get("render_scale", UNIT_RENDER_SCALE))),

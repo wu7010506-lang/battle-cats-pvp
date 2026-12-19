@@ -7,8 +7,7 @@ and Level-scaled combat specifications from SaveManager.
 from typing import List, Dict, Any, Optional, Union
 from ..core.unit_data import CAT_REGISTRY
 from ..core.official_data_parser import OfficialDataParser, compute_ponos_level_stat
-from ..core.talents import apply_talents_to_spec
-from ..core.damage_engine import NativeDamageEngine
+from ..core.talents import apply_talents_to_spec, resolve_talent_vals
 
 _CAT_IDX_TO_KEY = {
     0: "cat", 1: "tank_cat", 2: "axe_cat", 3: "gross_cat", 4: "cow_cat",
@@ -22,25 +21,15 @@ class CatDeployer:
         if deck_keys is None:
             deck_keys = list(DEFAULT_CORE_DECK)
         self.registry = registry if registry is not None else CAT_REGISTRY
-        self.deck_keys = [_CAT_IDX_TO_KEY.get(k, k) if isinstance(k, int) and k in _CAT_IDX_TO_KEY and self.registry is CAT_REGISTRY else k for k in deck_keys]
         self.cat_levels = cat_levels or {}
         self.talent_overrides: Dict[str, List[int]] = {}  # key -> list of disabled talent indices
+        self.talent_levels: Dict[str, Dict[Any, int]] = {}  # key -> {talent_idx: level (0..max_lv)}
         self.talent_orbs: Dict[str, Dict[str, Any]] = {}  # key/id -> {"effect": ..., "trait": ..., "grade": "S"|"A"|"B"}
 
-        # Track cooldown frames for each deck slot
-        self.cooldowns = [0] * len(self.deck_keys)
-        self.base_max_cooldowns = []
-        self.max_cooldowns = []
-
-        for k in self.deck_keys:
-            spec = self._lookup_spec(k)
-            if spec is not None:
-                base_cd = int(spec.get("cooldown_frames", 150))
-                self.base_max_cooldowns.append(base_cd)
-                self.max_cooldowns.append(base_cd)
-            else:
-                self.base_max_cooldowns.append(999999)
-                self.max_cooldowns.append(999999)
+        self.last_reduction_frames: int = 0
+        self.talents_enabled: bool = True
+        self.level_cap: Optional[int] = None
+        self.set_deck(deck_keys)
 
     def set_deck(self, deck_keys: List[Union[str, int]]):
         self.deck_keys = [
@@ -59,13 +48,14 @@ class CatDeployer:
             else:
                 self.base_max_cooldowns.append(999999)
                 self.max_cooldowns.append(999999)
+        self.apply_cooldown_reduction(self.last_reduction_frames)
 
     def apply_cooldown_reduction(self, reduction_frames: int = 0):
         """Applies EoC treasure and Nyancombo reduction to deck slot max cooldowns,
         strictly respecting the PONOS native engine hard minimum of 60 frames (2.0s)."""
-        for idx in range(len(self.deck_keys)):
-            base_cd = self.base_max_cooldowns[idx] if idx < len(self.base_max_cooldowns) else 150
-            eff_cd = self._effective_cooldown(idx, base_cd, reduction_frames)
+        self.last_reduction_frames = int(reduction_frames)
+        for idx, base_cd in enumerate(self.base_max_cooldowns):
+            eff_cd = self._effective_cooldown(idx, base_cd, self.last_reduction_frames)
             self.max_cooldowns[idx] = eff_cd
             if self.cooldowns[idx] > eff_cd:
                 self.cooldowns[idx] = eff_cd
@@ -87,15 +77,8 @@ class CatDeployer:
             if self.cooldowns[i] > 0:
                 self.cooldowns[i] -= 1
 
-    def get_slot_info(self, idx: int) -> Optional[Dict[str, Any]]:
-        if not (0 <= idx < len(self.deck_keys)):
-            return None
+    def _resolve_slot_level(self, idx: int, base_spec: Dict[str, Any]) -> int:
         key = self.deck_keys[idx]
-        base_spec = self._lookup_spec(key)
-        if base_spec is None:
-            return None
-
-        # Authentic PONOS unitlevel.csv growth curve matching ARM64 0x9632d8 / 0x9645a8
         cat_id_str = str(base_spec.get("id", key))
         explicit_lv = self.cat_levels.get(str(key), self.cat_levels.get(cat_id_str))
         if explicit_lv is not None:
@@ -106,6 +89,66 @@ class CatDeployer:
         else:
             default_lv = self.cat_levels.get("__default__", 1)
             level = max(1, int(default_lv))
+        if self.level_cap is not None and not base_spec.get("fixed_stats"):
+            level = max(1, min(level, int(self.level_cap)))
+        return level
+
+    def _disabled_talents(self, idx: int, spec: Dict[str, Any]) -> set:
+        key = self.deck_keys[idx]
+        disabled = self.talent_overrides.get(str(key))
+        if disabled is None:
+            disabled = self.talent_overrides.get(str(spec.get("id", key)), [])
+        return {int(i) for i in disabled}
+
+    def _get_unit_talent_levels(self, idx: int, spec: Dict[str, Any]) -> Dict[int, int]:
+        key = self.deck_keys[idx]
+        raw = self.talent_levels.get(str(key))
+        if raw is None:
+            raw = self.talent_levels.get(str(spec.get("id", key)))
+        if not isinstance(raw, dict):
+            return {}
+        return {int(k): int(v) for k, v in raw.items()}
+
+    def _talent_adjusted_base_cd(self, idx: int, base_cd: int) -> int:
+        if not self.talents_enabled or not self.cat_levels.get("__max__"):
+            return base_cd
+        spec = self._lookup_spec(self.deck_keys[idx]) or {}
+        if spec.get("fixed_stats") or not spec.get("talents") or spec.get("form") in ("f", "c"):
+            return base_cd
+        disabled = self._disabled_talents(idx, spec)
+        lv_map = self._get_unit_talent_levels(idx, spec)
+        level = self._resolve_slot_level(idx, spec)
+        for talent in spec["talents"]:
+            t_idx = int(talent.get("idx", 0))
+            if t_idx in lv_map:
+                if lv_map[t_idx] <= 0:
+                    continue
+                vals = resolve_talent_vals(talent, lv_map[t_idx])
+            elif t_idx in disabled:
+                continue
+            else:
+                vals = talent.get("max_vals") or [0]
+            if talent.get("is_ultra") and level < 60:
+                continue
+            if int(talent.get("ability_id", 0)) == 26:
+                base_cd -= int(vals[0]) * 2
+        return base_cd
+
+    def get_slot_info(self, idx: int) -> Optional[Dict[str, Any]]:
+        if not (0 <= idx < len(self.deck_keys)):
+            return None
+        key = self.deck_keys[idx]
+        base_spec = self._lookup_spec(key)
+        if base_spec is None:
+            return None
+
+        # Authentic PONOS unitlevel.csv growth curve matching ARM64 0x9632d8 / 0x9645a8
+        cat_id_str = str(base_spec.get("id", key))
+        level = self._resolve_slot_level(idx, base_spec)
+        self.max_cooldowns[idx] = self._effective_cooldown(
+            idx, self.base_max_cooldowns[idx], self.last_reduction_frames
+        )
+        self.cooldowns[idx] = min(self.cooldowns[idx], self.max_cooldowns[idx])
         brackets = base_spec.get("level_brackets")
         if not brackets:
             is_crazed = "crazed" in str(key).lower() or "狂亂" in base_spec.get("name", "")
@@ -130,11 +173,12 @@ class CatDeployer:
 
         # Apply all enabled official PONOS Talents + Standard 1.5x PvP/Ch.2+ Cost when in Web PvP MAX mode
         if self.cat_levels.get("__max__"):
-            if scaled_spec.get("talents"):
-                disabled_list = self.talent_overrides.get(str(key)) or self.talent_overrides.get(cat_id_str) or []
-                scaled_spec = apply_talents_to_spec(scaled_spec, set(int(i) for i in disabled_list))
-                if idx < len(self.max_cooldowns):
-                    self.max_cooldowns[idx] = max(60, int(scaled_spec.get("cooldown_frames", self.max_cooldowns[idx])))
+            if self.talents_enabled and scaled_spec.get("talents"):
+                scaled_spec = apply_talents_to_spec(
+                    scaled_spec, self._disabled_talents(idx, base_spec),
+                    unit_level=level, form=scaled_spec.get("form"),
+                    talent_levels=self._get_unit_talent_levels(idx, base_spec),
+                )
             if not scaled_spec.get("is_custom", False):
                 scaled_spec["cost"] = max(15, int(round(scaled_spec.get("cost", 50) * 1.5)))
 
@@ -187,10 +231,11 @@ class CatDeployer:
         cost = slot_info.get("cost", 100)
         return current_money >= cost
 
-    def trigger_cooldown(self, idx: int, reduction_frames: int = 0):
+    def trigger_cooldown(self, idx: int, reduction_frames: Optional[int] = None):
         if 0 <= idx < len(self.cooldowns):
-            base_cd = self.base_max_cooldowns[idx] if idx < len(self.base_max_cooldowns) else self.max_cooldowns[idx]
-            eff_cd = self._effective_cooldown(idx, base_cd, reduction_frames)
+            if reduction_frames is None:
+                reduction_frames = self.last_reduction_frames
+            eff_cd = self._effective_cooldown(idx, self.base_max_cooldowns[idx], reduction_frames)
             self.max_cooldowns[idx] = eff_cd
             self.cooldowns[idx] = eff_cd
 
@@ -198,4 +243,4 @@ class CatDeployer:
         spec = self._lookup_spec(self.deck_keys[idx]) or {}
         if spec.get("fixed_stats"):
             return base_cd
-        return max(60, base_cd - reduction_frames)
+        return max(60, self._talent_adjusted_base_cd(idx, base_cd) - reduction_frames)

@@ -236,6 +236,7 @@ class OfficialDataParser:
 
     def __init__(self, data_dir: str = DEFAULT_OFFICIAL_DATA_DIR):
         self.data_dir = data_dir
+        self._spirit_cache: Dict[int, Optional[Dict[str, Any]]] = {}
         self.cats: Dict[int, CatData] = {}
         self.expanded_cats: Dict[str, CatData] = {}
         self.final_form_cats: Dict[str, CatData] = {}
@@ -732,7 +733,7 @@ class OfficialDataParser:
                     max_level=max_base_lv + max_plus_lv,
                     form=fm,
                     form_label=form_labels.get(fm, "一階"),
-                    talents=unit_talents,
+                    talents=unit_talents if fm in ("s", "u") else [],
                 )
                 self.all_form_cats[u_key] = form_obj
                 self.cat_forms_by_id.setdefault(uid, []).append(u_key)
@@ -752,6 +753,47 @@ class OfficialDataParser:
                     json.dump(anim_len_cache, cf)
             except Exception:
                 pass
+
+    def get_spirit_spec(self, spirit_id: int) -> Optional[Dict[str, Any]]:
+        """Load a spirit's first form directly, even when it has no playable cat entry."""
+        spirit_id = int(spirit_id)
+        if spirit_id in self._spirit_cache:
+            return self._spirit_cache[spirit_id]
+        path = os.path.join(self.data_dir, f"unit{spirit_id + 1:03d}.csv")
+        try:
+            with open(path, encoding="utf-8-sig", errors="ignore") as f:
+                lines = (line.split("//")[0].strip() for line in f)
+                line = next((line for line in lines if line), "")
+        except FileNotFoundError:
+            line = ""
+
+        # Preserve column positions for optional fields, including empty CSV cells.
+        try:
+            row = [int(x.strip() or 0) for x in line.rstrip(",").split(",")]
+        except ValueError:
+            row = []
+        if len(row) < 6:
+            self._spirit_cache[spirit_id] = None
+            return None
+        target_traits, abilities, attack_hits, total_atk, _ = self._parse_cat_csv_row(row)
+        spec = {
+            "id": spirit_id,
+            "name": f"精靈 #{spirit_id}",
+            "hp": row[0],
+            "knockback_count": max(1, row[1]),
+            "speed": row[2],
+            "attack_power": total_atk,
+            "attack_hits": attack_hits,
+            "attack_range": row[5],
+            "target_type": "area" if len(row) > 12 and row[12] == 1 else "single",
+            "attack_windup": attack_hits[0]["foreswing"],
+            "target_traits": target_traits,
+            "abilities": abilities,
+            "traits": list(abilities.get("self_traits", ["traitless"])),
+            "level_brackets": self.get_unit_level_brackets(spirit_id),
+        }
+        self._spirit_cache[spirit_id] = spec
+        return spec
 
     def _parse_cat_csv_row(self, row: List[int]) -> Tuple[List[str], Dict[str, Any], List[Dict[str, Any]], int, int]:
         """

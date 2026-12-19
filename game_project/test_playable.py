@@ -565,10 +565,10 @@ class TestPlayableBattle(unittest.TestCase):
             self.assertEqual(res_join["state"]["status"], "PLAYING")
 
             # 4. Both players send SPAWN_UNIT actions to Room "8899"
-            for team_id in (TEAM_CAT, TEAM_ENEMY):
+            for team_id, p_tok in ((TEAM_CAT, res_create["player_token"]), (TEAM_ENEMY, res_join["player_token"])):
                 req_act = urllib.request.Request(
                     "http://127.0.0.1:18089/api/room/action",
-                    data=json.dumps({"room_code": "8899", "team": team_id, "action": "SPAWN_UNIT", "payload": 0}).encode("utf-8"),
+                    data=json.dumps({"room_code": "8899", "team": team_id, "player_token": p_tok, "action": "SPAWN_UNIT", "payload": 0}).encode("utf-8"),
                     headers={"Content-Type": "application/json"},
                     method="POST",
                 )
