@@ -375,14 +375,15 @@ class DeployBarUI:
                 pygame.draw.rect(surface, (40, 45, 55), rect, border_radius=4)
 
             # B. If NOT affordable, dim the portrait
-            if not can_afford:
+            if not can_afford or not is_ready:
                 dim_surf = pygame.Surface((rect.width, rect.height), pygame.SRCALPHA)
                 dim_surf.fill((0, 0, 0, 120))
                 surface.blit(dim_surf, rect)
 
             # C. Authentic Ponos Cooldown Gauge Bar & Dark Sweep
             if cd_ratio > 0:
-                shade_h = int(rect.height * cd_ratio)
+                # shade_h = int(rect.height * cd_ratio)
+                shade_h = 1
                 shade_rect = pygame.Rect(rect.x, rect.bottom - shade_h, rect.width, shade_h)
                 shade_surf = pygame.Surface((rect.width, shade_h), pygame.SRCALPHA)
                 shade_surf.fill((0, 0, 0, 165))

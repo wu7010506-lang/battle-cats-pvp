@@ -47,22 +47,23 @@ class SoundManager:
 
         # Authentic PONOS SFX Mapping (converted from original LPCM CAF)
         sfx_files = {
-            "click": "snd167.wav",
-            "button_click": "snd167.wav",
-            "btn_click": "snd167.wav",
+            "click": "battlecats-menu-button.ogg",
+            "button_click": "battlecats-menu-button.ogg",
+            "btn_click": "battlecats-menu-button.ogg",
             "cancel": "snd167.wav",
-            "deploy": "snd168.wav",
-            "hit": "snd169.wav",
-            "critical": "snd170.wav",
+            # "deploy": "snd197.mp3",
+            "deploy": "snd197 (2).mp3",
+            "hit": "battle-cats-bite.mp3",
+            "critical": "critical-hit-battle-cats-sfx.mp3",
             "crit": "snd170.wav",
-            "castle_hit": "snd137.wav",
-            "knockback": "snd139.wav",
-            "wallet_up": "snd188.wav",
-            "cannon_ready": "snd190.wav",
+            "castle_hit": "snd203mp3",
+            "knockback": "snd200.mp3",
+            "wallet_up": "snd197.mp3",
+            "cannon_ready": "snd199.mp3",
             "cannon_fire": "snd065.wav",
-            "victory": "snd170.wav",
+            "victory": "snd008.ogg",
             "defeat": "snd062.ogg",
-            "death": "snd139.wav",
+            "death": "snd201.mp3",
             "boss_shockwave": "snd034.ogg",
             "boss_death": "snd189.wav",
             "thunderbolt": "snd194.wav",
@@ -70,6 +71,7 @@ class SoundManager:
             "barrier_break": "snd188.wav",
             "wave": "snd164.ogg",
             "surge": "snd186.ogg",
+            "battle_start": "snd007.ogg",
         }
 
         for key, fname in sfx_files.items():
@@ -105,9 +107,9 @@ class SoundManager:
             return
 
         bgm_map = {
-            "menu": "snd000.ogg",
-            "stage_select": "snd000.ogg",
-            "battle": "snd034.ogg",
+            "menu": "snd001.ogg",
+            "stage_select": "snd002.ogg",
+            "battle": "snd003.ogg",
             "eoc_battle": "snd034.ogg",
             "boss": "snd062.ogg",
             "moon_boss": "snd062.ogg"
