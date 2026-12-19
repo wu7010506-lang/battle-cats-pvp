@@ -90,7 +90,7 @@ class PowerUpMenuUI:
     ]
 
     def _init_bg(self):
-        p = r"E:\rea\game_assets\extracted_png\bg.png"
+        p = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "assets", "extracted_png", "bg.png")
         if os.path.exists(p):
             try:
                 self.bg_tile = pygame.image.load(p).convert()

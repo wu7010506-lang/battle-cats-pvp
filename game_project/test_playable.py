@@ -7,8 +7,6 @@ import os
 import sys
 import unittest
 
-os.environ["TEMP"] = r"E:\rea\temp"
-os.environ["TMP"] = r"E:\rea\temp"
 os.environ["SDL_VIDEODRIVER"] = "dummy"
 
 sys.path.insert(0, r"E:\rea")

@@ -333,10 +333,6 @@ class OfficialDataParser:
 
     def _get_maanim_attack_len(self, texture_code: str, foreswing: int) -> int:
         anim_path = os.path.join(DEFAULT_OFFICIAL_ASSET_DIR, f"{texture_code}02.maanim")
-        if not os.path.isfile(anim_path) and texture_code == "186_e":
-            anim_path = os.path.join(PROJECT_DIR, "..", "phase23_26", "enemy_186", "186_e02.maanim")
-            if not os.path.isfile(anim_path):
-                anim_path = r"E:\rea\phase23_26\enemy_186\186_e02.maanim"
         if os.path.isfile(anim_path):
             try:
                 max_f = 1

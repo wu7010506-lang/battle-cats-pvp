@@ -86,7 +86,7 @@ class CatBaseUI:
         self.cat_y = 230
 
     def _init_bg(self):
-        p = r"E:\rea\game_assets\extracted_png\bg.png"
+        p = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "assets", "extracted_png", "bg.png")
         if os.path.exists(p):
             try:
                 self.bg_tile = pygame.image.load(p).convert()
@@ -174,8 +174,6 @@ class CatBaseUI:
 
     def _load_quotes(self):
         p = r"E:\rea\game_project\data\official_extracted_data\MainMenu_tw.csv"
-        if not os.path.exists(p):
-            p = r"E:\rea\temp\MainMenu_tw.csv"
         if os.path.exists(p):
             try:
                 with open(p, "r", encoding="utf-8", errors="ignore") as f:

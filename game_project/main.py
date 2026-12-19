@@ -11,8 +11,6 @@ import argparse
 import pygame
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-os.environ["TEMP"] = r"E:\rea\temp"
-os.environ["TMP"] = r"E:\rea\temp"
 
 from game_project.core.constants import (
     SCREEN_WIDTH, SCREEN_HEIGHT, SIMULATION_FPS, TEAM_CAT, TEAM_ENEMY

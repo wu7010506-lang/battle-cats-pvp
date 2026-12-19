@@ -107,7 +107,7 @@ class UnitSpriteManager:
                 self.skeletal_players[f"enemy_{eid}"] = p
 
         # 3. Enemy 186 (Master A. / 師父 - 186_e)
-        p_dir = r"E:\rea\phase23_26\enemy_186"
+        p_dir = self.asset_dir
         p186 = self._load_rig(p_dir, "186_e")
         if p186 is not None:
             self.skeletal_players["186_e"] = p186

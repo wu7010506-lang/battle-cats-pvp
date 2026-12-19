@@ -108,8 +108,6 @@ class MainMenuUI:
 
     def _init_messages(self):
         p = r"E:\rea\game_project\data\official_extracted_data\TitleMessage.csv"
-        if not os.path.exists(p):
-            p = r"E:\rea\temp\TitleMessage.csv"
         if os.path.exists(p):
             try:
                 with open(p, "r", encoding="utf-8", errors="ignore") as f:

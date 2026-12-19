@@ -9,7 +9,8 @@ import datetime
 import pygame
 from typing import Dict, Optional, Tuple, List
 
-AUDIT_LOG_PATH = r"E:\rea\visual_audit\ASSET_FALLBACK_AUDIT.log"
+_ASSETS_DIR = os.path.dirname(os.path.abspath(__file__))
+AUDIT_LOG_PATH = os.path.join(os.path.dirname(_ASSETS_DIR), "logs", "ASSET_FALLBACK_AUDIT.log")
 
 class AssetManager:
     _instance: Optional['AssetManager'] = None
@@ -17,12 +18,12 @@ class AssetManager:
     def __init__(self, dirs: Optional[List[str]] = None):
         if dirs is None:
             self.dirs = [
-                r"E:\rea\game_project\assets\official_extracted",
-                r"E:\rea\game_project\assets\official_ui",
-                r"E:\rea\game_assets\extracted_png"
+                os.path.join(_ASSETS_DIR, "official_extracted"),
+                os.path.join(_ASSETS_DIR, "official_ui"),
+                os.path.join(_ASSETS_DIR, "extracted_png"),
             ]
             self.lazy_dirs = [
-                r"E:\rea\visual_audit\extracted_pngs"
+                os.path.join(_ASSETS_DIR, "fallback_png"),
             ]
         else:
             self.dirs = dirs

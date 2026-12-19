@@ -46,7 +46,7 @@ from .network.pvp_net import get_local_ip
 
 ASSET_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "official_extracted")
 WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
-ENEMY_186_DIR = ASSET_DIR if os.path.isfile(os.path.join(ASSET_DIR, "186_e.png")) else os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "phase23_26", "enemy_186")
+ENEMY_186_DIR = ASSET_DIR
 
 BUILTIN_PLAYER_NAME = "lingogoogol"
 BUILTIN_UNIT_KEY = "builtin_lingogoogol"
@@ -1344,11 +1344,9 @@ def _start_cloudflare_tunnel(port: int):
     global PUBLIC_TUNNEL_URL
     cf_bin = shutil.which("cloudflared")
     if not cf_bin:
-        cand = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "temp", "cloudflared.exe")
+        cand = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "bin", "cloudflared.exe")
         if os.path.isfile(cand):
             cf_bin = cand
-        elif os.path.isfile(r"E:\rea\temp\cloudflared.exe"):
-            cf_bin = r"E:\rea\temp\cloudflared.exe"
     if not cf_bin or not os.path.isfile(cf_bin):
         return
     try:
