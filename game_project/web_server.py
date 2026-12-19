@@ -1757,7 +1757,7 @@ class BattleCatsWebHandler(BaseHTTPRequestHandler):
         self.send_error(404, "Unknown API endpoint")
 
 
-def run_web_server(host: str = "0.0.0.0", port: int = 8080):
+def run_web_server(host: str = "0.0.0.0", port: int = 8080, open_browser: bool = False):
     global ROOM_MGR
     if ROOM_MGR is None:
         ROOM_MGR = RoomManager()
@@ -1770,6 +1770,12 @@ def run_web_server(host: str = "0.0.0.0", port: int = 8080):
     print(f"  區網瀏覽器開啟 : http://{lan_ip}:{port}", flush=True)
     print("  功能：輸入 4 位數房號對戰 / 網頁直接自製角色 / 官方骨骼動畫完整渲染", flush=True)
     print("=" * 68, flush=True)
+    if open_browser:
+        # The socket is already listening, so the browser's first request
+        # simply waits until serve_forever() starts answering.
+        import webbrowser
+        local_url = f"http://127.0.0.1:{server.server_address[1]}"
+        threading.Thread(target=webbrowser.open, args=(local_url,), daemon=True).start()
     try:
         server.serve_forever()
     except KeyboardInterrupt:
@@ -1781,4 +1787,4 @@ if __name__ == "__main__":
     port_arg = 8080
     if len(sys.argv) > 1 and sys.argv[1].isdigit():
         port_arg = int(sys.argv[1])
-    run_web_server(port=port_arg)
+    run_web_server(port=port_arg, open_browser="--open-browser" in sys.argv[1:])

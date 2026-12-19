@@ -60,8 +60,8 @@ pip install -r requirements.txt
 ### 3. 一鍵啟動遊戲 (Run)
 
 #### 🌐 模式 A：網頁房號聯機對戰版（推薦，支援跨電腦與朋友對戰）
-- **Windows 一鍵雙擊**：執行根目錄的 `run_web.bat`。
-- **命令列執行**：
+- **Windows 一鍵雙擊**：執行根目錄的 `run_web.bat`，伺服器開好後會自動打開瀏覽器。
+- **命令列執行**（加上 `--open-browser` 也會自動打開瀏覽器）：
   ```bash
   python -m game_project.web_server 8080
   ```

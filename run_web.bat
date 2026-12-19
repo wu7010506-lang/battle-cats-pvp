@@ -12,8 +12,8 @@ if exist "venv\Scripts\python.exe" (
     set "PY_CMD=python"
 )
 
-echo [*] Starting The Battle Cats Web PvP Server on http://127.0.0.1:8080 ...
-"%PY_CMD%" -m game_project.web_server 8080
+echo [*] Starting The Battle Cats Web PvP Server on http://127.0.0.1:8080 and opening your browser ...
+"%PY_CMD%" -m game_project.web_server 8080 --open-browser
 if %ERRORLEVEL% NEQ 0 (
     echo [!] Server exited with error code %ERRORLEVEL%
     pause
